@@ -39,6 +39,7 @@ Rust 核心与 SQLCipher 是优先验证的实现方向；移动端桥接、依�
 - [MVP 里程碑与验收](docs/mvp-roadmap.md)
 - [账务模型与统计口径](docs/domain-model.md)
 - [技术架构](docs/architecture.md)
+- [架构与进度图（下载或用本地浏览器打开）](docs/architecture/architecture-map.html)
 - [同步协议与连接边界](docs/sync-protocol.md)
 - [隐私、加密与密钥生命周期](docs/privacy-threat-model.md)
 - [自部署与官方托管](docs/self-hosting.md)

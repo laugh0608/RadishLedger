@@ -18,6 +18,49 @@ CHECKS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECKS)
 
 
+class ArchitectureMapTest(unittest.TestCase):
+    def test_embedded_evidence_uses_document_link_checks(self):
+        node = {"id": "root", "parent": None, "title": "Project", "status": "Draft",
+                "stage": "M0", "note": "Synthetic", "upstream": []}
+        data = {"reviewed": "2026-11-29", "states": {"Draft": {"color": "#555", "meaning": "Design"}},
+                "nodes": [node]}
+        texts = {"AGENTS.md": "", "CLAUDE.md": "", "docs/architecture.md": "# Design\n"}
+        for source, expected in (("../architecture.md#design", None),
+                                 ("../missing.md", "missing or ignored local link"),
+                                 ("../architecture.md#missing", "missing Markdown anchor")):
+            with self.subTest(source=source):
+                node["source"] = source
+                texts[CHECKS.ARCHITECTURE_MAP] = (
+                    '<script id="map-data" type="application/json">' + json.dumps(data) + '</script>'
+                )
+                errors = CHECKS.check_docs(ROOT, list(texts), texts)
+                if expected:
+                    self.assertTrue(any(expected in error for error in errors), errors)
+                else:
+                    self.assertFalse(errors)
+
+    def test_map_rejects_invalid_tree_dependencies_and_evidence(self):
+        root = {"id": "root", "parent": None, "title": "Project", "status": "Draft",
+                "stage": "M0", "note": "Synthetic", "source": "../architecture.md", "upstream": []}
+        leaf = dict(root, id="module", parent="root", upstream=["root"])
+        data = {"reviewed": "2026-11-29", "states": {"Draft": {"color": "#555", "meaning": "Design"}}}
+        for change, reason in (
+            ({"id": "root"}, "duplicate node"),
+            ({"parent": None}, "exactly one root"),
+            ({"parent": "module"}, "parent cycle"),
+            ({"parent": "missing"}, "missing parent"),
+            ({"upstream": ["missing"]}, "unknown upstream"),
+            ({"upstream": ["module"]}, "self or duplicate"),
+            ({"status": "Unknown"}, "unknown status"),
+            ({"source": "https://example.invalid/"}, "repository-relative"),
+        ):
+            with self.subTest(change=change):
+                data["nodes"] = [root, dict(leaf, **change)]
+                html = '<script type="application/json" id="map-data">' + json.dumps(data) + '</script>'
+                with self.assertRaisesRegex(ValueError, reason):
+                    CHECKS.architecture_map_links(html)
+
+
 class RepositoryChecksTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="radishledger-check-test-")

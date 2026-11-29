@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:,">
+<title>RadishLedger · 架构与进度图</title>
+<style>
+* { box-sizing: border-box }
+:root {
+    font: 15px/1.55 "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: #2f2a25; background: #f7f4ee; --paper: #fffdf8; --ink: #364e65;
+    --muted: #675f54; --line: #d6d2c7; --jade: #5d6c57;
+}
+body { margin: 0 }
+main, header, footer { max-width: 1800px; margin: auto; padding-inline: clamp(14px, 3vw, 58px) }
+header { display: flex; align-items: center; gap: 10px; height: 52px; border-bottom: 1px solid var(--line) }
+.brand { font-weight: 730; letter-spacing: -.035em; font-size: 19px }
+.mark { width: 21px; height: 23px; border: 2px solid var(--jade); border-left-width: 6px; border-radius: 2px 5px 5px 2px; position: relative }
+.mark::after { content: ""; position: absolute; top: 6px; left: 2px; width: 7px; height: 2px; background: var(--jade); box-shadow: 0 4px var(--jade) }
+header time { margin-left: auto; color: var(--muted); font: 12px ui-monospace, monospace }
+.intro, .toolbar, .board-head, .bits, .links { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.intro { justify-content: space-between; gap: 12px; margin: 22px 0 18px }
+h1, h2, h3, p { margin: 0 }
+h1 { font-size: clamp(27px, 3vw, 40px); line-height: 1.25; letter-spacing: -.045em }
+.intro p { color: var(--muted); font-size: 14px; margin-top: 4px }
+nav { display: flex; gap: 18px; font-size: 13px }
+a { color: var(--ink); text-underline-offset: 3px }
+button, input, select { font: inherit; color: inherit }
+button, select, summary { cursor: pointer }
+button, input, select { border: 1px solid var(--line); border-radius: 6px; background: var(--paper) }
+button:hover, select:hover { background: #eeede5; border-color: #999c92 }
+:focus-visible { outline: 3px solid #496c91; outline-offset: 2px }
+.toolbar { margin-bottom: 12px }
+.toolbar > * { min-height: 37px; padding: 7px 12px; font-size: 13px }
+.toolbar input { width: min(30vw, 370px) }
+#expand { margin-left: auto }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 24vw, 365px); border: 1px solid #c9c7bc; border-radius: 12px; overflow: hidden; background: var(--paper) }
+.board { min-width: 0 }
+.board-head { min-height: 43px; padding: 6px 13px; border-bottom: 1px solid var(--line); gap: 10px }
+.board-head h2 { font-size: 14px }
+#count { margin-right: auto; color: var(--muted); font-size: 12px }
+#scale { font: 12px ui-monospace, monospace; min-width: 4ch; text-align: center }
+.zoom { width: 30px; height: 27px; padding: 0; line-height: 1 }
+button:disabled { opacity: .5; cursor: default }
+#view { height: clamp(435px, calc(100dvh - 282px), 1020px); overflow: auto; overscroll-behavior: contain; background-color: #f6f5ee; background-image: radial-gradient(#c7c9bc .8px, transparent .8px); background-size: 18px 18px }
+#tree { padding: 18px 24px; display: flex; align-items: center; justify-content: center; width: max-content; min-width: 100%; min-height: 100% }
+.branch { display: flex; align-items: center; position: relative }
+.children { display: grid; position: relative; padding-left: 22px }
+.children > .branch { padding: 4px 0 4px 18px }
+.children::before, .children > .branch::before, .children > .branch::after { content: ""; position: absolute; border: 0 solid #a6b1a1 }
+.children::before { left: 0; top: 50%; width: 22px; border-top-width: 1px }
+.children > .branch::before { left: 0; top: 50%; width: 18px; border-top-width: 1px }
+.children > .branch::after { top: 0; bottom: 0; left: 0; border-left-width: 1px }
+.children > .branch:first-child::after { top: 50% }
+.children > .branch:last-child::after { bottom: 50% }
+.card { display: flex; align-items: stretch; width: 195px; flex: none; border: 1px solid #c4c8be; border-radius: 7px; background: var(--paper); box-shadow: 0 2px 3px #4649310a; overflow: hidden }
+.card.depth-0 { width: 151px; background: #354f5c; color: var(--paper); border-color: #354f5c }
+.card.depth-1 { width: 153px; background: #e5ebdf; border-color: #b5c2b0 }
+.card.selected { outline: 2px solid var(--ink); outline-offset: 2px }
+.card.context { background: #ebece5; color: #545e58 }
+.pick, .fold { background: transparent; color: inherit; border: 0; border-radius: 0 }
+.pick { flex: 1; min-width: 0; text-align: left; padding: 6px 9px }
+.pick strong { display: block; font-size: 13px; line-height: 1.35 }
+.card-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 1px 6px; margin-top: 3px; font-size: 11px; color: #505951; line-height: 1.45 }
+.depth-0 .card-meta { color: #f7f6ed }
+.state { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap }
+.state::before { content: ""; display: inline-block; width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 1px #ffffff90 }
+.fold { border-left: 1px solid #889a8d48; width: 27px; padding: 0; font-size: 16px }
+.card button:hover { background: #889a8d26 }
+.card button:focus-visible { outline-offset: -3px }
+.empty { padding: 16px; color: var(--muted) }
+#inspector { min-width: 0; border-left: 1px solid var(--line); padding: 17px 19px; max-height: calc(clamp(435px, 100dvh - 282px, 1020px) + 43px); overflow: auto }
+.path { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; line-height: 1.7 }
+#inspector h2 { font-size: 24px; letter-spacing: -.035em; line-height: 1.35; margin: 7px 0 }
+.bits { font-size: 12px; color: #49594e }
+.bits .state { padding: 2px 7px; border: 1px solid #cbd3c9; border-radius: 4px }
+.note { font-size: 14px; line-height: 1.8; margin: 13px 0 4px }
+.block { border-top: 1px solid #dfddd4; margin-top: 13px; padding-top: 10px }
+.block h3 { font-size: 12px; color: var(--muted); margin-bottom: 7px }
+.links { gap: 5px }
+.relation { padding: 4px 8px; font-size: 12px; color: var(--ink); text-align: left; background: #f3f4ef }
+.source { display: block; font-size: 13px; overflow-wrap: anywhere; margin-top: 4px }
+#back-to-node { display: none }
+footer { padding-block: 11px 18px; font-size: 12px; color: var(--muted) }
+summary { width: fit-content; font-weight: 650; color: var(--ink) }
+footer p { margin-top: 7px }
+#legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap: 7px 18px; padding: 10px 0 }
+#legend .state { margin-right: 5px; font-weight: 650 }
+@media (max-width: 800px) {
+    .workspace { grid-template-columns: minmax(0, 1fr) 245px }
+    #inspector { padding: 13px }
+}
+@media (max-width: 680px) {
+    header { height: 43px }
+    .intro { margin: 14px 0 }
+    .toolbar { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 5px }
+    .toolbar > * { padding-inline: 8px }
+    .toolbar input { width: 100%; min-width: 0 }
+    #expand { margin-left: 0 }
+    .workspace { display: block }
+    #view { height: 50dvh; min-height: 290px }
+    #tree { padding: 12px; display: block }
+    .branch { flex-direction: column; align-items: flex-start }
+    .card, .card.depth-0, .card.depth-1 { width: clamp(168px, 56vw, 245px) }
+    .children { padding: 0 0 0 10px }
+    .children::before { display: none }
+    .children > .branch { padding: 5px 0 0 10px }
+    .children > .branch::before { width: 10px; top: 26px }
+    .children > .branch:first-child::after { top: 0 }
+    .children > .branch:last-child::after { bottom: auto; height: 26px }
+    #inspector { border-left: 0; border-top: 1px solid var(--line); max-height: none }
+    #back-to-node { display: inline-block; margin-top: 14px; font-size: 12px; padding: 4px 8px }
+}
+</style>
+</head>
+<body>
+<header><span class="mark" aria-hidden="true"></span><span class="brand">RadishLedger</span><time id="review"></time></header>
+<main>
+    <section class="intro">
+        <div><h1>架构与进度图</h1><p>沿树查看模块归属，选择节点追踪上下游、阶段与验收依据。</p></div>
+        <nav aria-label="相关文档"><a href="../status/current.md">当前进展 ↗</a><a href="../architecture.md">技术架构 ↗</a></nav>
+    </section>
+    <div class="toolbar" role="group" aria-label="查找节点">
+        <input id="search" type="search" aria-label="搜索节点" placeholder="搜索模块、阶段、案例或源码">
+        <select id="status" aria-label="筛选节点状态"><option value="">全部状态</option></select>
+        <button id="expand">展开全树</button><button id="reset">返回总览</button>
+    </div>
+    <div class="workspace">
+        <section class="board" aria-label="项目架构树">
+            <div class="board-head"><h2>模块树</h2><span id="count" role="status"></span>
+                <button id="smaller" class="zoom" aria-label="缩小">−</button><span id="scale">100%</span><button id="larger" class="zoom" aria-label="放大">＋</button>
+            </div>
+            <div id="view" tabindex="0" aria-label="可滚动的树状图"><div id="tree"></div></div>
+        </section>
+        <aside id="inspector" aria-label="节点详情" tabindex="-1"></aside>
+    </div>
+    <noscript>启用 JavaScript 可浏览完整交互树。当前进展与技术架构可从上方链接阅读。</noscript>
+</main>
+<footer>
+    <details><summary>状态口径与维护约定</summary>
+        <p>连线表示归属。上游提供输入、能力或验收前提，下游由同一组关系反向列出。父节点的状态按其整体交付范围判定。</p>
+        <div id="legend"></div>
+        <p>单文件可离线浏览；依据链接按仓库目录解析。正式状态与证据变化时同步节点，活跃开发周收工时复核。<a href="../governance/agent-collaboration.md#架构与进度图同步">查看维护约定 ↗</a></p>
+    </details>
+</footer>
+<script type="application/json" id="map-data">
+{
+  "reviewed": "2026-11-29",
+  "states": {
+    "部分接通": {"color":"#367397","meaning":"已实现其中一部分。节点说明给出可用范围与剩余工作。"},
+    "范围完成": {"color":"#247260","meaning":"所列规格、决策或工程交付已有可核对的结果。"},
+    "模拟器已验": {"color":"#2a766b","meaning":"所列移动流程在指定模拟器运行并取得证据。"},
+    "宿主已验": {"color":"#47718e","meaning":"所列行为在宿主核心或工具中验证。"},
+    "数据库已验": {"color":"#62629c","meaning":"事务候选在独立 PostgreSQL 实例验证。"},
+    "已有规格": {"color":"#876533","meaning":"职责、约束或验收案例已写入专题，产品实现仍待接通。"},
+    "待接入": {"color":"#a95c35","meaning":"目标流程仍缺少所列实现或集成。"},
+    "待真机": {"color":"#9b464b","meaning":"正式出口要求实际设备、系统保护及相应签名条件。"},
+    "后续规划": {"color":"#656b76","meaning":"已登记的后续方向，实施取决于所属阶段的进入条件。"}
+  },
+  "nodes": [
+    {"id":"ledger","parent":null,"title":"RadishLedger","status":"部分接通","stage":"M0","note":"本地优先的加密账簿。Android 内部流程已能记账、查月报、保存归档并恢复到空暂存。项目仍在验证 M0 风险，受限 M1 开发已获准。","upstream":[],"source":"../status/current.md"},
+    {"id":"local","parent":"ledger","title":"本地账簿","status":"部分接通","stage":"M0–M1","note":"Flutter 接收用户操作，Rust 提交本地账务事实并派生余额。加密归档提供独立恢复路径。","upstream":[],"source":"../architecture.md#1-分层与数据路径"},
+    {"id":"mobile","parent":"local","title":"移动客户端与桥接","status":"部分接通","stage":"R01 · M0–M2","note":"Flutter 展示账簿与恢复流程。Android 内部账簿经薄桥接进入 Rust，iOS 已有接入实验。","upstream":["accounting","protection"],"source":"../architecture.md#6-未来目录方向","code":"../../apps/m0_probe/README.md"},
+    {"id":"bridge","parent":"mobile","title":"跨语言调用","status":"部分接通","stage":"M0-B","note":"两个候选共用 ledger-mobile 与 ledger-core。比较覆盖所有权、错误、取消与并发。生产 ABI 待冻结。","upstream":["store"],"source":"../development/mobile-core-prototype.md#1-一个核心两个调用候选","code":"../../crates/ledger-mobile/src/lib.rs"},
+    {"id":"ffi","parent":"bridge","title":"薄 C ABI / Dart FFI","status":"范围完成","stage":"Android 内部 · M1","note":"ADR 0005 已选定 Android 内部桥接。Dart 工作 isolate 调用 C 接口，独立缓冲区传递秘密，结果句柄显式释放。","upstream":["store"],"source":"../adr/0005-android-internal-bridge.md","code":"../../crates/ledger-mobile/include/radishledger_probe.h"},
+    {"id":"frb","parent":"bridge","title":"flutter_rust_bridge 对照","status":"模拟器已验","stage":"M0-B","note":"FRB 经生成绑定接入同一核心。两端模拟器有实验记录，保留为对照候选。","upstream":["store"],"source":"../development/mobile-core-prototype.md#1-一个核心两个调用候选","code":"../../crates/ledger-mobile/src/api.rs"},
+    {"id":"android","parent":"mobile","title":"Android 内部账簿","status":"部分接通","stage":"受限 M1","note":"已串起创建、解锁、普通收支、流水、月汇总和归档。证据限合成账簿与 Android 模拟器。","upstream":["ffi","bootstrap"],"source":"../development/mobile-core-prototype.md#8-android-内部账簿的创建与重开","code":"../../apps/m0_probe/lib/internal_ledger_app.dart"},
+    {"id":"unlock","parent":"android","title":"创建、锁定与重开","status":"模拟器已验","stage":"受限 M1","note":"模拟器 release 通过错口令拒绝、后台锁定及强停后新进程解锁。系统认证另有真机出口。","upstream":["ffi","bootstrap"],"source":"../development/mobile-core-prototype.md#8-android-内部账簿的创建与重开","code":"../../apps/m0_probe/lib/src/internal_ledger.dart"},
+    {"id":"entry","parent":"android","title":"账户分类与首笔收支","status":"模拟器已验","stage":"受限 M1","note":"从空账簿创建账户、确认期初、建立收支分类、保存普通收入与支出，并在强停后核对余额。","upstream":["unlock","accounts","posting"],"source":"../development/mobile-core-prototype.md#81-内部账簿首笔收支","code":"../../apps/m0_probe/lib/src/local_book.dart"},
+    {"id":"edit","parent":"android","title":"收支日期与金额编辑","status":"模拟器已验","stage":"受限 M1","note":"保留交易身份，以表单所见修订为前提。模拟器核对丢弃、跨月保存和新进程重开。","upstream":["entry","revisions"],"source":"../development/mobile-core-prototype.md#82-普通收支的日期与金额编辑"},
+    {"id":"remove","parent":"android","title":"普通收支删除","status":"模拟器已验","stage":"受限 M1","note":"确认后产生删除修订。已验证取消、收入与支出删除、重启后的流水与余额。","upstream":["entry","revisions"],"source":"../development/mobile-core-prototype.md#83-普通收支删除"},
+    {"id":"history","parent":"android","title":"完整流水与翻页","status":"模拟器已验","stage":"受限 M1","note":"按业务日期和稳定身份翻页，读取期间事实变化要求重新解锁。已验证跨页、取消与错口令重试。","upstream":["posting"],"source":"../development/mobile-core-prototype.md#84-普通收支的完整流水"},
+    {"id":"month","parent":"android","title":"月收支与分类小计","status":"模拟器已验","stage":"受限 M1","note":"按业务月份显示收入、毛支出、退款、净支出、结余与支出分类净额，已验证切月、删除重算和重开。","upstream":["reports"],"source":"../development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计","code":"../../apps/m0_probe/lib/src/monthly_summary.dart"},
+    {"id":"ios","parent":"mobile","title":"iOS 客户端","status":"部分接通","stage":"M0-B/C → M2","note":"Simulator 已验证实验 UI 和同进程生命周期，arm64 无签名 release 可构建。完整日常页面与真机保护待验。","upstream":["bridge","keychain"],"source":"../status/current.md#已完成与证据入口"},
+    {"id":"ux","parent":"mobile","title":"产品页面与可访问性","status":"已有规格","stage":"M0-A → M2","note":"流水、统计、中央记一笔、账户、设置各有页面职责。内部界面只覆盖已验证操作，正式导航、筛选下钻和录入效率待验。","upstream":["ux-spec"],"source":"../design/mobile-experience.md#4-信息结构与页面职责"},
+    {"id":"ux-spec","parent":"ux","title":"交互、视觉与隐私规范","status":"范围完成","stage":"M0-A 规格","note":"首笔记账、提交未定、错误、冲突与恢复的评审材料已建立。设计约束覆盖大字号、金额可读性和私人参考隔离。","upstream":[],"source":"../design/mobile-experience.md#12-首笔记账与关键状态规格"},
+    {"id":"accounting","parent":"local","title":"账务核心与本地存储","status":"部分接通","stage":"R03–R06 · M0–M1","note":"ledger-core 定义金额、事件、修订与投影，用 SQLCipher 事务持久保存。内部移动入口只开放其中一部分行为。","upstream":[],"source":"../architecture.md#3-本地事务与生命周期","code":"../../crates/ledger-core/src/lib.rs"},
+    {"id":"semantics","parent":"accounting","title":"金额、日期与身份","status":"宿主已验","stage":"R03 · M0-A","note":"CNY 以分为单位，校验范围、精度和业务日期。共同样例核对账户变动、业务身份与统计投影。","upstream":["cases"],"source":"../development/mobile-core-prototype.md#1-一个核心两个调用候选","code":"../../crates/ledger-core/src/domain.rs"},
+    {"id":"accounts","parent":"accounting","title":"账户、分类与期初","status":"部分接通","stage":"R04 · M1","note":"内部流程已有 CNY 账户、期初和收支分类。两级分类管理、归档管理和完整对账体验仍按领域规格实施。","upstream":["semantics"],"source":"../development/mobile-core-prototype.md#81-内部账簿首笔收支"},
+    {"id":"adjust","parent":"accounts","title":"差额调整与归档引用","status":"已有规格","stage":"R04 · M1","note":"调整以观察余额、目标和固定差额记录。归档保留历史解释并限制新引用，完整管理入口待接通。","upstream":["semantics"],"source":"../domain-model.md#5-账户分类与对账"},
+    {"id":"events","parent":"accounting","title":"交易与修订","status":"部分接通","stage":"R03 · M1","note":"领域覆盖收支、转账、退款、期初与调整。普通收支已接通，其他交易类型分别验收。","upstream":["semantics"],"source":"../domain-model.md#3-事件与报表"},
+    {"id":"transfer","parent":"events","title":"转账与信用卡还款","status":"宿主已验","stage":"R03 · M0-A","note":"A04 宿主切片核对转账事务边界与完整快照，两侧账户变动属于同一聚合。正式移动录入、编辑与删除仍待验。","upstream":["semantics","posting"],"source":"../validation/portability-cases.md#54-e-snapshot-最小一致逻辑快照候选"},
+    {"id":"refund","parent":"events","title":"普通退款","status":"宿主已验","stage":"R03 · M1","note":"退款按到账月份冲减支出。宿主月报覆盖跨月退款，移动端退款录入仍待接通。","upstream":["semantics"],"source":"../development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计"},
+    {"id":"revisions","parent":"events","title":"修订、候选与删除","status":"部分接通","stage":"R03 / R07 · M0","note":"保存历史和删除标记，每个对象只投影所选版本。非空 A11 验证保全，回收站和跨端解决入口仍待交付。","upstream":["store"],"source":"../development/mobile-core-prototype.md#78-非空账务与文件发布故障"},
+    {"id":"store","parent":"accounting","title":"SQLCipher 与本地可靠性","status":"部分接通","stage":"R06 · M0-C","note":"加密 SQLite 持有事实、修订和待同步意图。已有 WAL、中断恢复与 pager 故障证据，生产 schema 待冻结。","upstream":["providers"],"source":"../development/mobile-core-prototype.md#79-db-pager-故障与临时文件边界","code":"../../crates/ledger-core/src/store.rs"},
+    {"id":"posting","parent":"store","title":"事实与 outbox 原子写入","status":"宿主已验","stage":"R06 · M0–M1","note":"单次意图同事务写入账务和 outbox。宿主覆盖提交前回滚、提交后强杀及按原操作身份重放。","upstream":["semantics"],"source":"../development/mobile-core-prototype.md#81-内部账簿首笔收支","code":"../../crates/ledger-core/src/store_local.rs"},
+    {"id":"pager","parent":"store","title":"WAL、pager 与临时文件","status":"模拟器已验","stage":"M0-C","note":"宿主与两端原生目标分别注入写入、同步故障。App 安全域另有有界临时文件验证，真实磁盘丢写及掉电待验。","upstream":["providers"],"source":"../development/mobile-core-prototype.md#710-移动模拟器原生-pager-复验","code":"../../crates/ledger-core/src/store_test_vfs.rs"},
+    {"id":"upgrade-db","parent":"store","title":"旧加密库升级重开","status":"宿主已验","stage":"M0-C","note":"Linux 旧库在正常关闭和待恢复 WAL 两种状态下由新版 SQLCipher 打开，保留原事实及操作身份。设备升级另验。","upstream":["providers"],"source":"../status/current.md#已完成与证据入口"},
+    {"id":"reports","parent":"accounting","title":"余额、月报与净资产","status":"部分接通","stage":"R05 · M1","note":"从有效事件派生账户余额、净资产和月度收支。内部端已展示月报；完整查询和分类排行下钻仍待交付。","upstream":["semantics","revisions"],"source":"../development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计"},
+    {"id":"query","parent":"reports","title":"组合筛选与明细下钻","status":"已有规格","stage":"R05 · M1","note":"日期、金额、分类、账户和备注参与查询。分类排行返回共享筛选上下文，金额小计须能从明细解释。","upstream":["history","month"],"source":"../design/mobile-experience.md#6-账户与月统计"},
+    {"id":"protection","parent":"local","title":"隐私、加密与平台保护","status":"部分接通","stage":"R08 · M0-C–M3","note":"随机 DB Key 保护本地库，平台保护与独立恢复材料服务不同解锁路径。同步对象加密与设备安全重建另行验收。","upstream":["providers"],"source":"../privacy-threat-model.md"},
+    {"id":"bootstrap","parent":"protection","title":"密钥封装与独立解锁","status":"部分接通","stage":"M0-C","note":"随机 bootstrap 经口令或恢复材料包装，宿主已验证分阶段中断。真机系统项失效后的独立重建仍待验。","upstream":["kdf"],"source":"../development/mobile-core-prototype.md#73-bootstrap-的持久化与中断","code":"../../crates/ledger-core/src/bootstrap.rs"},
+    {"id":"kdf","parent":"protection","title":"KDF 与密码向量","status":"宿主已验","stage":"M0-C","note":"独立向量核对实验算法与资源上限。两端真机耗时、峰值和取消行为是正式 profile 的冻结条件。","upstream":[],"source":"../development/mobile-core-prototype.md#72-封装与资源边界","code":"../../crates/ledger-core/src/crypto.rs"},
+    {"id":"keystore","parent":"protection","title":"Android Keystore 与系统认证","status":"待真机","stage":"M1 正式出口","note":"已有 Kotlin 系统保护适配，模拟器返回认证不可用。受保护的日常解锁、失效与恢复需要实际设备。","upstream":["bootstrap"],"source":"../development/mobile-core-validation.md#63-现有实现与真机入口缺口","code":"../../apps/m0_probe/android/app/src/main/kotlin/com/radishledger/radishledger_probe/M0Protection.kt"},
+    {"id":"keychain","parent":"protection","title":"iOS Keychain 与独立恢复","status":"模拟器已验","stage":"M0-C → M2","note":"Simulator 已验证精确项删除、独立恢复与重建后重启。硬件、锁屏和真实认证另由真机矩阵验收。","upstream":["bootstrap"],"source":"../status/current.md#已完成与证据入口"},
+    {"id":"files","parent":"protection","title":"容器、锁屏与生命周期","status":"部分接通","stage":"M0-B/C","note":"模拟器有私有目录、权限、备份排除及新进程清理证据。iOS 真机锁屏文件保护和任务预览仍待验。","upstream":["pager"],"source":"../development/mobile-core-prototype.md#711-app-进程安全域与文件路径复验"},
+    {"id":"rekey","parent":"protection","title":"撤销设备与密钥重建","status":"已有规格","stage":"R08 · M2–M3","note":"会话撤销阻断后续访问；解密能力泄露时需建立新密钥和新代次，并核对仍未同步的本地事实。","upstream":["sessions","envelope"],"source":"../privacy-threat-model.md#8-撤销与安全重建"},
+    {"id":"portability","parent":"local","title":"数据交换与独立恢复","status":"部分接通","stage":"R09 / R10 · M0-E","note":"CSV 用于表格交换，认证归档保全可恢复的完整事实。恢复依次经过暂存、候选物化和活动选择。","upstream":["store","protection"],"source":"../data-portability.md"},
+    {"id":"csv","parent":"portability","title":"CSV 导入、导出与撤销","status":"部分接通","stage":"R09 · M0-E / M1","note":"E-CSV 已有宿主导入任务与受限撤销实验，移动交互、完整声明范围及导出仍待验。","upstream":["semantics","posting"],"source":"../data-portability.md#1-通用-csv"},
+    {"id":"csv-preview","parent":"csv","title":"映射与只读预览","status":"宿主已验","stage":"E-CSV · M0-E","note":"有界解析、字段映射、逐行错误及来源重复提示已做只读验证；该切片限已有引用。","upstream":["accounts"],"source":"../validation/portability-cases.md#51-e-csv-输入预览候选","code":"../../crates/ledger-core/src/csv_input.rs"},
+    {"id":"csv-publish","parent":"csv","title":"持久任务与批次发布","status":"宿主已验","stage":"E-CSV · M0-E","note":"确认后固定随机行身份。来源绑定、回执与事实原子提交，宿主验证取消、重开和强杀后重试。","upstream":["csv-preview","posting"],"source":"../validation/portability-cases.md#52-e-csv-持久任务与原子发布候选","code":"../../crates/ledger-core/src/csv_import.rs"},
+    {"id":"csv-undo","parent":"csv","title":"受限撤销","status":"宿主已验","stage":"E07 · M0-E","note":"按确认集合复查修订、来源和候选后提交删除。当前实验限平坦交易，复杂关联与新引用仍待实现。","upstream":["csv-publish","revisions"],"source":"../validation/portability-cases.md#53-e-csv-受限撤销候选","code":"../../crates/ledger-core/src/csv_undo.rs"},
+    {"id":"csv-export","parent":"csv","title":"CSV 导出与公式防护","status":"已有规格","stage":"R09 · M1","note":"导出需区分原文与安全表示，明确可逆规则、精度和再导入范围。公开 profile 待冻结。","upstream":["reports"],"source":"../data-portability.md#21-导出核对与公式防护门槛"},
+    {"id":"archive","parent":"portability","title":"独立加密归档","status":"部分接通","stage":"R10 · M0-E / M1","note":"用户用独立口令保存可核对的账务与历史。Android 已接入新建文件，公开格式和其他文件提供方待验。","upstream":["snapshot","container"],"source":"../data-portability.md#3-独立加密归档"},
+    {"id":"snapshot","parent":"archive","title":"一致逻辑快照","status":"宿主已验","stage":"E-SNAPSHOT · M0-E","note":"同一读取事务捕获声明的事实、候选、删除、意图及任务。宿主验证并发边界、取消、损坏与保真。","upstream":["revisions","csv-undo"],"source":"../validation/portability-cases.md#54-e-snapshot-最小一致逻辑快照候选","code":"../../crates/ledger-core/src/logical_snapshot.rs"},
+    {"id":"container","parent":"archive","title":"认证容器与独立向量","status":"宿主已验","stage":"E-CONTAINER · M0-E","note":"整体 AEAD 封装与有界解封通过独立 Go 密文向量核对，认证失败时停止解封。","upstream":["snapshot","kdf"],"source":"../validation/portability-cases.md#56-e-container-宿主内存封装与有界解封","code":"../../crates/ledger-core/src/archive_container.rs"},
+    {"id":"archive-file","parent":"archive","title":"无覆盖文件保存","status":"宿主已验","stage":"E15 · M0-E","note":"macOS 私有目录验证新建、同步、认证回读、重开及已有目标保全，显式替换另验。","upstream":["container"],"source":"../validation/portability-cases.md#511-e15-宿主新建归档文件","code":"../../crates/ledger-core/src/archive_files.rs"},
+    {"id":"download","parent":"archive","title":"Android 下载目录保存","status":"模拟器已验","stage":"受限 M1","note":"Android release 模拟器保存到 Download/RadishLedger 并通过同一 URI 回读认证，取消和同名拒绝保全已有文件。","upstream":["container","unlock"],"source":"../development/mobile-core-prototype.md#86-新建独立加密归档","code":"../../apps/m0_probe/lib/src/archive_download.dart"},
+    {"id":"restore","parent":"portability","title":"从归档恢复到账簿","status":"部分接通","stage":"R10 · M0-E / M1","note":"宿主已有暂存、候选和条件发布实验；Android 已到空暂存核对。新进程重新解锁活动账簿仍待接通。","upstream":["container"],"source":"../data-portability.md#41-恢复任务与活动切换"},
+    {"id":"stage-store","parent":"restore","title":"独立 SQLCipher 暂存","status":"宿主已验","stage":"E-RESTORE · M0-E","note":"独立 DB Key、任务身份与锁保护空暂存。重开后核对原事实和历史，按归属继续或清理。","upstream":["container","store"],"source":"../validation/portability-cases.md#57-e-restore-受保护暂存宿主候选","code":"../../crates/ledger-core/src/restore_stage.rs"},
+    {"id":"android-stage","parent":"restore","title":"Android 选择归档与空暂存","status":"模拟器已验","stage":"受限 M1","note":"系统选择器读取 A11 归档，用独立新钥恢复到空暂存。强停后可从原归档建立新任务，保全来源。","upstream":["stage-store","ffi"],"source":"../development/mobile-core-prototype.md#87-从实际归档恢复到空暂存并核对","code":"../../apps/m0_probe/lib/src/restore_page.dart"},
+    {"id":"materialize","parent":"restore","title":"宿主候选库物化","status":"宿主已验","stage":"E-RESTORE · M0-E","note":"从已核对暂存建立可运行的新库，保留业务身份、历史与来源绑定，重启按原任务继续。","upstream":["stage-store"],"source":"../validation/portability-cases.md#59-暂存物化宿主验收候选","code":"../../crates/ledger-core/src/restore_materialization.rs"},
+    {"id":"selection","parent":"restore","title":"宿主活动条件发布","status":"宿主已验","stage":"E18 / E19 · M0-E","note":"在共同锁下复查旧库核对点、记录条件选择，覆盖竞争、中断和结果未定，保留两个库。","upstream":["store"],"source":"../validation/portability-cases.md#58-e18-与-e19-活动条件发布宿主验收候选","code":"../../crates/ledger-core/src/restore_selection.rs"},
+    {"id":"roundtrip","parent":"restore","title":"恢复后再次归档","status":"宿主已验","stage":"E-RESTORE · M0-E","note":"实验 0.2 容器保存继承历史及恢复后的新事实，独立 Go 向量与跨代恢复核对通过。","upstream":["materialize","selection","container"],"source":"../validation/portability-cases.md#510-恢复后再次归档验收候选","code":"../../crates/ledger-core/src/archive_restored.rs"},
+    {"id":"android-candidate","parent":"restore","title":"Android 候选账簿重开","status":"待接入","stage":"受限 M1","note":"从核对后的暂存生成独立身份、DB Key 与新 bootstrap。需要平台保护及强停后解锁同一个候选的证据。","upstream":["android-stage","materialize","keystore"],"source":"../status/current.md#接下来的事项"},
+    {"id":"android-switch","parent":"restore","title":"Android 确认活动切换","status":"待接入","stage":"受限 M1","note":"用户确认前复核原活动槽和未同步事实，中断后依据持久记录核对实际选择，再解锁所选账簿。","upstream":["android-candidate","selection"],"source":"../status/current.md#接下来的事项"},
+    {"id":"migration","parent":"portability","title":"跨服务迁移与空目标","status":"已有规格","stage":"E-MIGRATION · M3","note":"冻结源端后获取最终快照，目标核空并建立新域身份。源失联时需说明本地副本的范围，实际迁移待验。","upstream":["snapshot","freeze","recovery"],"source":"../data-portability.md#51-最终快照与目标发布"},
+    {"id":"remote","parent":"ledger","title":"多端同步与服务","status":"部分接通","stage":"M0-D → M3","note":"规划一个 Go 服务与 PostgreSQL 承接密文事务。现有运行证据集中在数据库实验，客户端和服务仍待集成。","upstream":[],"source":"../architecture.md#4-服务端模型"},
+    {"id":"sync","parent":"remote","title":"连接与客户端同步","status":"已有规格","stage":"R02 / R07 · M2–M3","note":"Rust 管理实例、密钥域、队列及游标。纯本地记账可独立进行，网络确认与本地保存分别呈现。","upstream":["store","protection"],"source":"../sync-protocol.md"},
+    {"id":"connect","parent":"sync","title":"模式、发现与连接隔离","status":"已有规格","stage":"R02 · M2–M3","note":"同包选择纯本地、官方或自部署，按实例身份、协议和账库隔离运行上下文，阻断旧响应串域。","upstream":["discovery"],"source":"../sync-protocol.md#1-实例与同步域"},
+    {"id":"envelope","parent":"sync","title":"对象加密与批次绑定","status":"已有规格","stage":"D-ENVELOPE · M0-D","note":"公开 envelope、AAD 和批次绑定仍须确定精确编码、资源上限，补独立向量与跨域篡改拒绝。","upstream":["kdf"],"source":"../validation/sync-cases.md#5-后续实施任务与运行条件"},
+    {"id":"client","parent":"sync","title":"本地同步状态机","status":"已有规格","stage":"D-CLIENT · M2","note":"按不可变意图发送、重试，区分远端确认和本地应用，应用一批与推进游标同事务。正式 Rust runtime 待实现。","upstream":["posting","envelope","feed"],"source":"../sync-protocol.md#41-确认应用和取消分开"},
+    {"id":"conflict","parent":"sync","title":"冲突处理与删除防复活","status":"已有规格","stage":"R07 · M2","note":"并发候选保留、只选一个版本计入余额，用户解决冲突后产生新修订，旧设备重连须尊重删除标记。","upstream":["revisions","client"],"source":"../sync-protocol.md#5-冲突策略"},
+    {"id":"recovery","parent":"sync","title":"回滚代次与重连对账","status":"已有规格","stage":"D-RECOVERY · M2–M3","note":"检测旧运维备份带来的代次变化，停止不安全重放并保留本地待同步事实。旧备份与客户端重连待联验。","upstream":["backup","client"],"source":"../sync-protocol.md#71-恢复屏障与对账"},
+    {"id":"freeze","parent":"sync","title":"源域冻结与解除","status":"部分接通","stage":"M0-D → M3","note":"数据库实验已有冻结竞争和有界登记证据，跨服务停止旧写、撤销与目标迁入仍待联验。","upstream":["pg"],"source":"../validation/sync-cases.md#51-d-db-独立-postgresql-实验"},
+    {"id":"e2e","parent":"sync","title":"双端离线到重新收敛","status":"待接入","stage":"D-E2E · M2","note":"组合双端离线修改、丢响应、冲突、删除和隔离场景，需两部真机与同版服务取得端到端证据。","upstream":["client","conflict","service","ios","android"],"source":"../validation/sync-cases.md#5-后续实施任务与运行条件"},
+    {"id":"service","parent":"remote","title":"Go 密文服务","status":"已有规格","stage":"R11 · M2","note":"规划实例本地认证、资源授权和密文操作。仓库尚无可运行的 Go 产品服务。","upstream":["pg"],"source":"../architecture.md#4-服务端模型"},
+    {"id":"discovery","parent":"service","title":"实例发现与兼容检查","status":"已有规格","stage":"R02 · M2","note":"无凭据发现仅返回实例身份、版本、能力和注册状态。写入前检查可信 HTTPS 与协议兼容。","upstream":[],"source":"../self-hosting.md#3-发现身份与兼容"},
+    {"id":"sessions","parent":"service","title":"账号、设备与会话","status":"已有规格","stage":"R11 · M2","note":"实例本地账号、邀请、设备及会话管理。服务登录权限与账务解密能力独立。","upstream":[],"source":"../architecture.md#5-身份与连接职责"},
+    {"id":"acl","parent":"service","title":"归属校验、配额与限流","status":"已有规格","stage":"R11 · M2–M3","note":"每次操作校验账号及账库归属，限制请求、批次和资源消耗，官方多账号隔离仍需实际验收。","upstream":["sessions"],"source":"../architecture.md#4-服务端模型"},
+    {"id":"pg","parent":"service","title":"PostgreSQL 事务实验","status":"数据库已验","stage":"D-DB · M0-D","note":"独立 PostgreSQL 17 实验覆盖并发、崩溃、分页与冻结竞争。仅证明这一层的候选事务语义。","upstream":[],"source":"../validation/sync-cases.md#51-d-db-独立-postgresql-实验","code":"../../scripts/sync_db_probe.py"},
+    {"id":"cas","parent":"pg","title":"CAS、幂等与原子提交","status":"数据库已验","stage":"D-DB · M0-D","note":"真实并发连接校验前置版本与操作身份，在同一个事务写入密文候选、回执及批次。实验使用符号载荷。","upstream":[],"source":"../validation/sync-cases.md#51-d-db-独立-postgresql-实验","code":"../../scripts/sync-db-probe.sql"},
+    {"id":"feed","parent":"pg","title":"变更流与固定分页","status":"数据库已验","stage":"D-DB · M0-D","note":"提交序与稳定读取窗口经并发及中断核对，包含用 sequence 排序会漏读的反例。HTTP 接口仍待接入。","upstream":["cas"],"source":"../validation/sync-cases.md#51-d-db-独立-postgresql-实验"},
+    {"id":"operations","parent":"remote","title":"自部署与官方运维","status":"已有规格","stage":"R11 / R12 · M2–M3","note":"官方与自部署采用同一核心服务和协议，各自需要部署、恢复、授权与生命周期证据。","upstream":["service"],"source":"../self-hosting.md"},
+    {"id":"deploy","parent":"operations","title":"自部署安装与初始化","status":"已有规格","stage":"R11 · M2","note":"目标为固定版本的 Go、PostgreSQL 和可信 HTTPS，amd64、arm64 需分别验证干净安装与初始化。","upstream":["service","acl","discovery"],"source":"../self-hosting.md#2-首次安装流程"},
+    {"id":"backup","parent":"operations","title":"运维备份与灾难恢复","status":"已有规格","stage":"R11 · M2","note":"在独立故障域保存密文库、实例身份及恢复清单，开放前验证恢复代次与删除控制。真实演练待实施。","upstream":["pg","sessions"],"source":"../self-hosting.md#4-运维备份与灾难恢复"},
+    {"id":"upgrade","parent":"operations","title":"升级、回退与兼容矩阵","status":"已有规格","stage":"R11 · M2–M3","note":"升级前备份并校验版本，失败时按数据版本恢复。每种架构与数据库迁移路径单独验收。","upstream":["backup","discovery"],"source":"../self-hosting.md#5-升级与回退"},
+    {"id":"official","parent":"operations","title":"官方邀请制端点","status":"后续规划","stage":"R11 · M3","note":"官方端点独立验收邀请、可用性、资源与多账号隔离，自部署无须依赖官方账号。","upstream":["deploy","acl"],"source":"../self-hosting.md#6-官方服务"},
+    {"id":"lifecycle","parent":"operations","title":"清本机、删远端与注销","status":"已有规格","stage":"R12 · M3","note":"分开确认退出、清本机、删除远端及注销。旧运维备份恢复时需重施删除要求，保全未同步事实。","upstream":["acl","backup"],"source":"../data-portability.md#7-数据删除与离开产品"},
+    {"id":"observability","parent":"operations","title":"健康检查与数据保留","status":"已有规格","stage":"R12 · M2–M3","note":"运行观测限请求、延迟、错误与容量等允许元数据，保留期、备份滚动及恢复删除控制需对照验收。","upstream":["service"],"source":"../self-hosting.md#7-可观测性与数据保留"},
+    {"id":"delivery","parent":"ledger","title":"验证与交付","status":"部分接通","stage":"M0–M3","note":"阶段出口由独立证据判定，仓库治理、共同材料和许可支撑每个阶段。后续方向按已登记的进入条件展开。","upstream":[],"source":"../mvp-roadmap.md"},
+    {"id":"milestones","parent":"delivery","title":"里程碑与正式出口","status":"部分接通","stage":"M0–M3","note":"M0 验证风险，M1 验收本地可用，M2 覆盖双端与自部署，M3 面向公开 MVP。","upstream":[],"source":"../mvp-roadmap.md#1-里程碑"},
+    {"id":"m0","parent":"milestones","title":"M0 设计与风险验证","status":"部分接通","stage":"M0","note":"共五个工作包。已有合成材料、宿主、模拟器与数据库候选证据，B/C 平台条件和 D/E 冻结仍有缺口。","upstream":["m0-a","m0-b","m0-c","m0-d","m0-e"],"source":"../status/current.md#当前结论"},
+    {"id":"m0-a","parent":"m0","title":"账务与 UX 共同规格","status":"范围完成","stage":"M0-A · 规格","note":"首笔记账与关键状态、共同账务预期和接入矩阵已建立。实际体验与实现按对应流程另外验收。","upstream":["ux-spec","cases"],"source":"../mvp-roadmap.md#2-m0-工作包"},
+    {"id":"m0-b","parent":"m0","title":"双桥接与最小接入","status":"部分接通","stage":"M0-B","note":"两个候选均有宿主和移动实验。生产桥接、最低系统与真机 release 资源表现待冻结。","upstream":["ffi","frb"],"source":"../development/mobile-core-validation.md#2-m0-b桥接与最小核心接入"},
+    {"id":"m0-c","parent":"m0","title":"加密与系统密钥验证","status":"部分接通","stage":"M0-C","note":"已验证部分封装、pager、平台项与失败恢复。双端硬件保护、真实锁屏及 KDF 资源仍有缺口。","upstream":["bootstrap","files","keychain","keystore"],"source":"../development/mobile-core-validation.md#3-m0-c加密与系统密钥"},
+    {"id":"m0-d","parent":"m0","title":"同步事务规格与验证","status":"部分接通","stage":"M0-D","note":"S01–S24 有独立语义预期，数据库候选已验。客户端、公开密码编码及真实恢复代次仍需证据。","upstream":["pg","envelope","client"],"source":"../validation/sync-cases.md#5-后续实施任务与运行条件"},
+    {"id":"m0-e","parent":"m0","title":"数据可迁移验证","status":"部分接通","stage":"M0-E","note":"E01–E24 覆盖交换、恢复和迁移；宿主切片及 Android 空暂存路径已有证据，正式格式与空白真机恢复待验。","upstream":["csv","archive","restore","migration"],"source":"../validation/portability-cases.md#5-实施任务与证据"},
+    {"id":"m1","parent":"milestones","title":"M1 本地可用","status":"部分接通","stage":"M1","note":"合成账簿已获内部开发准入。正式出口还需完整本地账务、CSV、独立归档恢复及 Android 真机条件。","upstream":["android","android-switch","csv","android-device"],"source":"../adr/0004-internal-development-and-platform-exits.md"},
+    {"id":"android-device","parent":"m1","title":"Android 真机出口","status":"待真机","stage":"M1 正式出口","note":"实际设备与签名条件具备后，核对 release、认证、硬件保护、生命周期、恢复和 KDF 资源。","upstream":["files","keystore"],"source":"../development/mobile-core-validation.md#64-单批操作单与验收停止线"},
+    {"id":"m2","parent":"milestones","title":"M2 双端与自部署","status":"后续规划","stage":"M2","note":"iOS 风险先满足双端准入，再以两部真机验证多端同步，并在独立服务环境验收部署与恢复。","upstream":["m1","ios-device","e2e","deploy","backup"],"source":"../mvp-roadmap.md#1-里程碑"},
+    {"id":"ios-device","parent":"m2","title":"iOS 真机准入","status":"待真机","stage":"M2 双端准入","note":"需实际签名设备核对 Keychain、文件保护、锁屏、生命周期与资源。Simulator 和无签名构建的范围单列。","upstream":["files","keychain"],"source":"../development/mobile-core-validation.md#64-单批操作单与验收停止线"},
+    {"id":"m3","parent":"milestones","title":"M3 第一版公开 MVP","status":"后续规划","stage":"M3","note":"R01–R12 需要相应发布证据，覆盖 T01–T23。邀请制官方与兼容自部署分别验收，含升级、迁移、删除及试用。","upstream":["m2","official","migration","lifecycle"],"source":"../mvp-roadmap.md#4-发布验收场景"},
+    {"id":"engineering","parent":"delivery","title":"工程、验证与治理","status":"部分接通","stage":"跨阶段","note":"合成数据、构建链、真实故障实验、治理与许可支撑各层证据。发布与真实设备仍有独立条件。","upstream":[],"source":"../development/README.md"},
+    {"id":"cases","parent":"engineering","title":"独立账务样例","status":"范围完成","stage":"M0-A · 材料","note":"A 系列 JSON 集中保存合成输入与独立预期，为账务、同步和可迁移验证提供对照。","upstream":[],"source":"../validation/accounting-cases.md#5-执行与证据","code":"../../docs/validation/accounting-cases.json"},
+    {"id":"probes","parent":"engineering","title":"故障探针与非秘密报告","status":"部分接通","stage":"M0-B/C","note":"实验入口核对取消、晚结果、重启、清理和 A11 保全。人工报告使用有界非秘密字段，真机实测另记。","upstream":["bridge","files"],"source":"../development/mobile-core-prototype.md#714-人工实验的有界非秘密报告","code":"../../apps/m0_probe/lib/src/probe_report.dart"},
+    {"id":"providers","parent":"engineering","title":"原生依赖与密码提供方","status":"范围完成","stage":"M0 · 修补批次","note":"SQLCipher 使用 Apple CommonCrypto 或非 Apple OpenSSL。已核对正式工作区的来源、补丁、构建与本批回归。","upstream":[],"source":"../development/mobile-core-prototype.md#正式工作区接入结果","code":"../../third-party/openssl-src-patch.md"},
+    {"id":"quality","parent":"engineering","title":"Rust、Flutter 与仓库门禁","status":"范围完成","stage":"工程基线","note":"仓库、核心和移动端分别有检查入口。PR 聚合组件结果；各次运行的适用提交与平台须追溯原记录。","upstream":[],"source":"../../scripts/README.md","code":"../../scripts/check-repo.py"},
+    {"id":"governance","parent":"engineering","title":"分支、协作与阶段晋级","status":"范围完成","stage":"工程基线","note":"dev 承接日常开发，master 通过 PR 晋级并回流。约束入口、文档导航与检查器随规则同步。","upstream":["quality"],"source":"../governance/repository-governance.md"},
+    {"id":"licensing","parent":"engineering","title":"许可、归属与安全报告","status":"范围完成","stage":"工程基线","note":"项目授权、第三方 notices、报告路径与私有材料边界已建立。具体依赖和发布物按各批清单复核。","upstream":[],"source":"../licensing-strategy.md","code":"../../THIRD_PARTY_NOTICES.md"},
+    {"id":"future","parent":"delivery","title":"首版之后","status":"后续规划","stage":"MVP 之后","note":"按产品范围登记的进入条件展开；这些能力尚无首版交付承诺。","upstream":[],"source":"../product-scope.md#5-后置范围与演进顺序"},
+    {"id":"profiles","parent":"future","title":"专用来源导入","status":"后续规划","stage":"优先增强","note":"钱迹等专用映射需要已获授权的脱敏样本，以及可靠的通用导入与恢复。","upstream":["csv"],"source":"../product-scope.md#5-后置范围与演进顺序"},
+    {"id":"planning","parent":"future","title":"多账簿、预算与周期模板","status":"后续规划","stage":"v1.1 候选","note":"包括月预算、年度专门图表与周期模板；多账簿需先明确账户身份与跨簿资产口径。","upstream":["reports"],"source":"../product-scope.md#5-后置范围与演进顺序"},
+    {"id":"extensions","parent":"future","title":"附件、关联退款与借贷报销","status":"后续规划","stage":"后续独立设计","note":"需重新评审对象关联、事务范围、加密、同步与删除生命周期。","upstream":["events","envelope"],"source":"../product-scope.md#5-后置范围与演进顺序"},
+    {"id":"sharing","parent":"future","title":"家庭共享","status":"后续规划","stage":"后续独立设计","note":"成员权限、撤销语义与群组密钥需要独立设计和评审。","upstream":["rekey","acl"],"source":"../product-scope.md#5-后置范围与演进顺序"},
+    {"id":"platforms","parent":"future","title":"多币种、新客户端与自动记账","status":"后续规划","stage":"需求驱动","note":"桌面、Web、银行连接与 AI 等方向等待明确的用户价值、平台边界与维护能力。","upstream":["accounting"],"source":"../product-scope.md#5-后置范围与演进顺序"}
+  ]
+}
+</script>
+<script>
+"use strict";
+const { reviewed, states, nodes } = JSON.parse(document.getElementById("map-data").textContent);
+const byId = new Map(nodes.map(node => [node.id, node]));
+const root = nodes.find(node => node.parent === null);
+const children = new Map(nodes.map(node => [node.id, []]));
+const consumers = new Map(nodes.map(node => [node.id, []]));
+for (const node of nodes) {
+    if (node.parent) children.get(node.parent).push(node.id);
+    for (const provider of node.upstream) consumers.get(provider).push(node.id);
+}
+const get = id => document.getElementById(id);
+const search = get("search");
+const status = get("status");
+const tree = get("tree");
+const inspector = get("inspector");
+function overview() {
+    return new Set(matchMedia("(max-width: 680px)").matches ? [root.id] : [root.id, ...children.get(root.id)]);
+}
+const parents = nodes.filter(node => children.get(node.id).length).map(node => node.id);
+let opened = overview();
+let selected = root.id;
+let zoom = 100;
+
+function el(tag, className, text) {
+    const item = document.createElement(tag);
+    if (className) item.className = className;
+    if (text) item.textContent = text;
+    return item;
+}
+function button(className, label, handler) {
+    const item = el("button", className, label);
+    item.addEventListener("click", handler);
+    return item;
+}
+function badge(statusName) {
+    const item = el("span", "state", statusName);
+    item.style.setProperty("--tone", states[statusName].color);
+    return item;
+}
+function pathTo(id) {
+    const path = [];
+    for (let node = byId.get(id); node; node = byId.get(node.parent)) path.unshift(node);
+    return path;
+}
+function reveal(id, focusTarget = "") {
+    const card = get("node-" + id);
+    if (!card) return;
+    const view = get("view");
+    const bounds = view.getBoundingClientRect();
+    const target = card.getBoundingClientRect();
+    if (target.left < bounds.left || target.right > bounds.right)
+        view.scrollLeft += target.left - bounds.left - (view.clientWidth - target.width) / 2;
+    if (target.top < bounds.top || target.bottom > bounds.bottom)
+        view.scrollTop += target.top - bounds.top - (view.clientHeight - target.height) / 2;
+    if (focusTarget) card.querySelector(focusTarget)?.focus({ preventScroll: true });
+}
+function jump(id) {
+    search.value = "";
+    status.value = "";
+    for (const ancestor of pathTo(id).slice(0, -1)) opened.add(ancestor.id);
+    selected = id;
+    draw();
+    reveal(id, ".pick");
+    if (matchMedia("(max-width: 680px)").matches) inspectOnMobile();
+}
+function section(title) {
+    const block = el("section", "block");
+    block.append(el("h3", "", title));
+    inspector.append(block);
+    return block;
+}
+function relations(title, ids) {
+    if (!ids.length) return;
+    const links = el("div", "links");
+    for (const id of ids) links.append(button("relation", byId.get(id).title, () => jump(id)));
+    section(title).append(links);
+}
+function sourceLink(path, label) {
+    const link = el("a", "source", label + " · " + path.split("#")[0].split("/").pop() + " ↗");
+    link.href = path;
+    link.title = path;
+    return link;
+}
+function showDetails() {
+    inspector.replaceChildren();
+    if (!selected) {
+        inspector.append(el("p", "empty", "调整搜索词或状态筛选以查看节点。"));
+        return;
+    }
+    const node = byId.get(selected);
+    const path = pathTo(selected);
+    const bits = el("div", "bits");
+    bits.append(badge(node.status), el("span", "", node.stage));
+    inspector.append(el("div", "path", path.length > 1 ? path.slice(0, -1).map(n => n.title).join(" › ") : "项目总览"),
+        el("h2", "", node.title), bits, el("p", "note", node.note));
+    relations("下级模块", children.get(selected));
+    relations("上游 · 依赖或输入", node.upstream);
+    relations("下游 · 使用方或后续验收", consumers.get(selected));
+    const refs = section("依据与实现");
+    refs.append(sourceLink(node.source, "正式依据"));
+    if (node.code) refs.append(sourceLink(node.code, "仓库文件"));
+    const back = button("", "返回图中节点", () => {
+        reveal(selected, ".pick");
+        get("view").scrollIntoView({ block: "center" });
+    });
+    back.id = "back-to-node";
+    inspector.append(back);
+    inspector.scrollTop = 0;
+}
+function inspectOnMobile() {
+    inspector.focus({ preventScroll: true });
+    inspector.scrollIntoView({ block: "start" });
+}
+function selectCard(id) {
+    const old = tree.querySelector(".card.selected");
+    if (old) {
+        old.classList.remove("selected");
+        old.querySelector(".pick").removeAttribute("aria-current");
+    }
+    selected = id;
+    const card = get("node-" + id);
+    card.classList.add("selected");
+    card.querySelector(".pick").setAttribute("aria-current", "true");
+    showDetails();
+    if (matchMedia("(max-width: 680px)").matches) inspectOnMobile();
+}
+
+function draw() {
+    const query = search.value.trim().toLowerCase();
+    const filtering = Boolean(query || status.value);
+    const matches = nodes.filter(node => (!status.value || node.status === status.value) &&
+        [node.title, node.stage, node.note, node.code, node.id, node.status].join(" ").toLowerCase().includes(query));
+    const hits = new Set(matches.map(node => node.id));
+    const visible = filtering ? new Set(matches.flatMap(node => pathTo(node.id).map(n => n.id))) : null;
+    if (!hits.has(selected)) selected = matches[0]?.id ?? null;
+    let shown = 0;
+    function branch(id, depth) {
+        const node = byId.get(id);
+        const wrap = el("div", "branch");
+        const card = el("div", "card depth-" + depth);
+        card.id = "node-" + id;
+        const pick = button("pick", "", () => selectCard(id));
+        if (id === selected) {
+            card.classList.add("selected");
+            pick.setAttribute("aria-current", "true");
+        }
+        if (filtering && !hits.has(id)) card.classList.add("context");
+        const meta = el("span", "card-meta");
+        meta.append(badge(node.status), el("span", "", node.stage));
+        pick.append(el("strong", "", node.title), meta);
+        card.append(pick);
+        wrap.append(card);
+        shown++;
+        const kids = children.get(id).filter(child => !visible || visible.has(child));
+        if (kids.length) {
+            const expanded = filtering || opened.has(id);
+            if (!filtering) {
+                const fold = button("fold", expanded ? "−" : "+", () => {
+                    if (expanded) {
+                        opened.delete(id);
+                        if (pathTo(selected).some(n => n.id === id)) selected = id;
+                    } else {
+                        opened.add(id);
+                    }
+                    draw();
+                    reveal(id, ".fold");
+                });
+                fold.setAttribute("aria-label", (expanded ? "收起" : "展开") + node.title);
+                fold.setAttribute("aria-expanded", String(expanded));
+                card.append(fold);
+            }
+            if (expanded) {
+                const list = el("div", "children");
+                for (const child of kids) list.append(branch(child, depth + 1));
+                wrap.append(list);
+            }
+        }
+        return wrap;
+    }
+    tree.replaceChildren(matches.length ? branch(root.id, 0) : el("p", "empty", "没有匹配节点"));
+    get("count").textContent = filtering ? "命中 " + hits.size + " / " + nodes.length : "显示 " + shown + " / " + nodes.length;
+    get("expand").disabled = filtering;
+    get("expand").textContent = parents.every(id => opened.has(id)) ? "收拢全树" : "展开全树";
+    showDetails();
+}
+function setZoom(percent) {
+    zoom = Math.max(60, Math.min(160, percent));
+    tree.style.zoom = zoom + "%";
+    get("scale").textContent = zoom + "%";
+    get("smaller").disabled = zoom === 60;
+    get("larger").disabled = zoom === 160;
+    reveal(selected);
+}
+function reset() {
+    search.value = "";
+    status.value = "";
+    opened = overview();
+    selected = root.id;
+    draw();
+    setZoom(100);
+    get("view").scrollTo(0, 0);
+}
+function filter() {
+    if (!search.value.trim() && !status.value && selected) {
+        for (const ancestor of pathTo(selected).slice(0, -1)) opened.add(ancestor.id);
+    }
+    draw();
+    reveal(selected);
+}
+for (const [label, info] of Object.entries(states)) {
+    status.add(new Option(label, label));
+    const description = el("div");
+    description.append(badge(label), document.createTextNode(info.meaning));
+    get("legend").append(description);
+}
+get("review").dateTime = reviewed;
+get("review").textContent = "复核于 " + reviewed;
+search.addEventListener("input", filter);
+status.addEventListener("change", filter);
+get("smaller").onclick = () => setZoom(zoom - 10);
+get("larger").onclick = () => setZoom(zoom + 10);
+get("reset").onclick = reset;
+get("expand").onclick = () => {
+    if (parents.every(id => opened.has(id))) {
+        opened = new Set([root.id]);
+        selected = root.id;
+    } else opened = new Set(parents);
+    draw();
+    reveal(selected);
+};
+draw();
+</script>
+</body>
+</html>
