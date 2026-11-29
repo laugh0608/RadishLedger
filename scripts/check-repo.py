@@ -29,7 +29,7 @@ REQUIRED_FILES = (
     ".github/ISSUE_TEMPLATE/proposal.yml", "scripts/README.md",
     "scripts/check-repo.py", "scripts/check-repo.sh", "scripts/check-docs.sh",
     "scripts/check-text-files.sh", "scripts/tests/test_repository_checks.py",
-    ".github/workflow-sources/pr-check.json",
+    ".github/workflow-sources/pr-check.json", ".radish-assets/check.sh", ".radish-assets/policy.tsv",
 )
 TEXT_SUFFIXES = {
     ".md", ".txt", ".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini",
@@ -50,6 +50,16 @@ JSON_YAML_FILES = {
 }
 WORKFLOW_SOURCE = ".github/workflow-sources/pr-check.json"
 WORKFLOW_FILE = ".github/workflows/pr-check.yml"
+PR_ASSET_STEP = {
+    "name": "Check binary asset policy",
+    "if": "github.event_name == 'pull_request'",
+    "shell": "bash",
+    "env": {
+        "RADISH_ASSET_BASE": "${{ github.event.pull_request.base.sha }}",
+        "RADISH_ASSET_HEAD": "${{ github.event.pull_request.head.sha }}",
+    },
+    "run": 'bash .radish-assets/check.sh --range "$RADISH_ASSET_BASE" "$RADISH_ASSET_HEAD"',
+}
 MAX_FILE_BYTES = 5 * 1024 * 1024
 OPENSSL_SOURCE_PREFIX = "third-party/openssl-src/"
 OPENSSL_SOURCE_MANIFEST = "third-party/openssl-src-upstream.json"
@@ -640,7 +650,8 @@ def check_governance(root, files, documents):
         steps = job.get("steps", [])
         require(
             isinstance(steps, list) and all(
-                isinstance(step, dict) and "continue-on-error" not in step and "if" not in step
+                isinstance(step, dict) and "continue-on-error" not in step
+                and ("if" not in step or (job_id == "repo-hygiene" and step == PR_ASSET_STEP))
                 for step in steps
             ),
             f"workflow {job_id}: steps cannot mask failures or skip checks",
@@ -648,8 +659,9 @@ def check_governance(root, files, documents):
     hygiene = jobs.get("repo-hygiene", {})
     require(hygiene.get("name") == "Repo Hygiene" and "if" not in hygiene and "needs" not in hygiene, "workflow: Repo Hygiene must run independently")
     steps = hygiene.get("steps", [])
-    if isinstance(steps, list) and len(steps) == 2 and all(isinstance(s, dict) for s in steps):
-        checkout, check = steps
+    if isinstance(steps, list) and len(steps) == 3 and all(isinstance(s, dict) for s in steps):
+        checkout, asset_check, check = steps
+        require(asset_check == PR_ASSET_STEP, "workflow: binary asset check must run on the PR base/head range")
         require(
             bool(re.fullmatch(r"actions/checkout@[0-9a-f]{40}", str(checkout.get("uses", "")))),
             "workflow: checkout must use full commit SHA",
@@ -666,7 +678,7 @@ def check_governance(root, files, documents):
             "workflow: full check and PR range must be passed through environment",
         )
     else:
-        errors.append("workflow: expected candidate checkout and full repository check")
+        errors.append("workflow: expected candidate checkout, PR binary asset check and full repository check")
     candidate = jobs.get("candidate-quality", {})
     require(
         candidate.get("name") == "Candidate Quality" and candidate.get("if") == "always()"

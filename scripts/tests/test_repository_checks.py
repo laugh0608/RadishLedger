@@ -289,6 +289,24 @@ class RepositoryChecksTest(unittest.TestCase):
         self.write(CHECKS.WORKFLOW_FILE, path.read_text(encoding="utf-8") + "on: push\n")
         self.assertTrue(any("generated YAML drift" in error for error in self.inspect()[1]))
 
+    def test_pr_asset_check_is_required_and_only_it_may_be_conditional(self):
+        files, _, _, documents = self.inspect()
+        cases = (
+            ("missing step", lambda steps: steps.pop(1), "expected candidate checkout"),
+            ("wrong event", lambda steps: steps[1].update({"if": "false"}), "PR base/head range"),
+            ("missing condition", lambda steps: steps[1].pop("if"), "PR base/head range"),
+            ("wrong head", lambda steps: steps[1]["env"].update(RADISH_ASSET_HEAD="${{ github.sha }}"), "PR base/head range"),
+            ("unused range", lambda steps: steps[1].update(run="exit 0"), "PR base/head range"),
+            ("masked failure", lambda steps: steps[1].update({"continue-on-error": True}), "cannot mask failures"),
+            ("conditional full check", lambda steps: steps[2].update({"if": steps[1]["if"]}), "skip checks"),
+        )
+        for name, mutate, reason in cases:
+            with self.subTest(name=name):
+                changed = copy.deepcopy(documents)
+                mutate(changed[CHECKS.WORKFLOW_FILE]["jobs"]["repo-hygiene"]["steps"])
+                errors = CHECKS.check_governance(self.root, files, changed)
+                self.assertTrue(any(reason in error for error in errors), errors)
+
     def test_language_components_must_run_real_checks_independently(self):
         files, _, _, documents = self.inspect()
         mutations = (
