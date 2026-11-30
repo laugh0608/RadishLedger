@@ -359,14 +359,36 @@ pub(super) fn open_selected(
     if registration.generation != choice.generation {
         return Err(mismatch());
     }
-    let (mut report, _) = registration.verify_ready(directory, input)?;
     if pending {
+        registration.verify_ready(directory, input)?;
         save(directory, &State::Selected { choice }, true).map_err(uncertain)?;
     } else {
         files::sync(directory)?;
     }
-    report.report["selection"] = json!(selection);
-    Ok(report)
+    super::selected_ledger::inspect(directory, &registration, selection, input)
+}
+
+pub(super) fn with_selected<T>(
+    directory: &Path,
+    candidate: &str,
+    selection: &str,
+    operation: impl FnOnce(super::restore_candidate::Registration) -> Result<T>,
+) -> Result<T> {
+    let registry = Registry::lock(directory)?;
+    let choice = match load(directory)? {
+        State::Selected { choice } => choice,
+        State::Published { .. } | State::Pending { .. } => return Err(uncertain(mismatch())),
+        State::Original { .. } => return Err(stale()),
+    };
+    if choice.candidate != candidate || choice.id != selection {
+        return Err(stale());
+    }
+    let registration = registry.require(candidate)?;
+    if registration.generation != choice.generation {
+        return Err(mismatch());
+    }
+    files::sync(directory)?;
+    operation(registration)
 }
 
 fn interrupt(request: &Request, point: Point) -> Result<()> {

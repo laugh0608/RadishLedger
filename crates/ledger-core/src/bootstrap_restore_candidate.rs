@@ -7,7 +7,7 @@ use crate::restore_stage::{
     Task, Ticket,
     materialization::{Candidate, StageInput},
 };
-use crate::store::DbKey;
+use crate::store::{DbKey, Store, snapshot_store::materialized};
 use crate::{CoreError, Result, random_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -76,21 +76,51 @@ impl Registration {
         directory: &Path,
         secret: &[u8],
     ) -> Result<(Reply, [u8; 32])> {
+        let candidate = self.ready_candidate(secret)?;
+        let cancel = AtomicBool::new(false);
+        let (review, digest) = if self.source.is_restored() {
+            let (contents, digest) =
+                candidate.with_store(&self.source, directory, false, |store| {
+                    materialized::inspect_restored_ready(&store, CANDIDATE_LIMITS, &cancel)
+                })?;
+            (archive::roundtrip_report(&contents, &self.target), digest)
+        } else {
+            let contents = candidate.reopen(&self.source, directory, CANDIDATE_LIMITS)?;
+            let digest = materialized::digest(&contents, CANDIDATE_LIMITS, &cancel)?;
+            (archive::restored_report(&contents, &self.target), digest)
+        };
+        Ok((self.review_report(review), digest))
+    }
+
+    fn ready_candidate(&self, secret: &[u8]) -> Result<Candidate> {
         let State::Ready { database } = &self.state else {
             return Err(CoreError::new(
                 "restore_candidate_pending",
                 "先准备并核对候选账簿",
             ));
         };
-        let contents =
-            self.open(secret, database)?
-                .reopen(&self.source, directory, CANDIDATE_LIMITS)?;
-        let digest = crate::store::snapshot_store::materialized::digest(
-            &contents,
-            CANDIDATE_LIMITS,
-            &AtomicBool::new(false),
-        )?;
-        Ok((report(self, &contents), digest))
+        self.open(secret, database)
+    }
+
+    pub(super) fn with_store<T>(
+        &self,
+        directory: &Path,
+        secret: &[u8],
+        writable: bool,
+        use_store: impl FnOnce(Store) -> Result<T>,
+    ) -> Result<T> {
+        self.ready_candidate(secret)?
+            .with_store(&self.source, directory, writable, use_store)
+    }
+
+    pub(super) fn ticket(&self) -> &Ticket {
+        &self.target
+    }
+
+    fn review_report(&self, mut report: Value) -> Reply {
+        report["candidate"] = json!(self.target.task_id());
+        report["activeQueueCount"] = json!(0); // 实际核对新库队列为空后才返回。
+        Reply::public(report)
     }
 }
 
@@ -187,13 +217,7 @@ pub(super) fn register(
     {
         return Err(mismatch());
     }
-    task.inspect(
-        &parent,
-        &archive::restore_input(&parent)?,
-        password,
-        CANDIDATE_LIMITS,
-        &AtomicBool::new(false),
-    )?;
+    archive::review_stage(&task, &parent, password)?;
     if let Some(record) = record {
         files::sync(directory)?;
         return Ok(Reply::public(record.report()));
@@ -257,22 +281,38 @@ pub(super) fn prepare(
             database
         }
     };
-    let contents = record.open(secret, &database)?.prepare_bound(
-        &StageInput {
-            task: &task,
-            parent: &parent,
-            archive: &bytes,
-            password,
-        },
-        &record.source,
-        directory,
-        CANDIDATE_LIMITS,
-        &AtomicBool::new(false),
-        |_| Ok(()),
-    )?;
+    let stage = StageInput {
+        task: &task,
+        parent: &parent,
+        archive: &bytes,
+        password,
+    };
+    let mut candidate = record.open(secret, &database)?;
+    let cancel = AtomicBool::new(false);
+    let review = if record.source.is_restored() {
+        let contents = candidate.prepare_restored_bound(
+            &stage,
+            &record.source,
+            directory,
+            CANDIDATE_LIMITS,
+            &cancel,
+            |_| Ok(()),
+        )?;
+        archive::roundtrip_report(&contents, &record.target)
+    } else {
+        let contents = candidate.prepare_bound(
+            &stage,
+            &record.source,
+            directory,
+            CANDIDATE_LIMITS,
+            &cancel,
+            |_| Ok(()),
+        )?;
+        archive::restored_report(&contents, &record.target)
+    };
     record.state = State::Ready { database };
     registry.save(&record, true)?;
-    Ok(report(&record, &contents))
+    Ok(record.review_report(review))
 }
 
 pub(super) fn reopen(directory: &Path, expected: &str, input: &[u8]) -> Result<Reply> {
@@ -281,11 +321,4 @@ pub(super) fn reopen(directory: &Path, expected: &str, input: &[u8]) -> Result<R
         .require(expected)?
         .verify_ready(directory, input)
         .map(|(reply, _)| reply)
-}
-
-fn report(record: &Registration, contents: &crate::logical_snapshot::Contents) -> Reply {
-    let mut report = archive::restored_report(contents, &record.target);
-    report["candidate"] = json!(record.target.task_id());
-    report["activeQueueCount"] = json!(0); // 只有实际读取并确认队列为空后才返回核对结果。
-    Reply::public(report)
 }

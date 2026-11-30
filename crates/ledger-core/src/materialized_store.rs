@@ -1,24 +1,19 @@
 //! 恢复候选布局。账务事实共用 Store，原意图与任务只作历史。
 use super::*;
-#[cfg(all(test, unix))]
 use crate::archive_container::restored::History as Segment;
 use crate::archive_container::{Limits as ArchiveLimits, json::scan};
 use crate::restore_stage::Ticket;
 use sha2::{Digest, Sha256};
 
-#[cfg(all(test, unix))]
 #[path = "restored_snapshot.rs"]
 mod restored_snapshot;
 #[cfg(all(test, unix))]
-pub(crate) use restored_snapshot::{CapturePoint, capture};
-#[cfg(all(test, unix))]
+pub(crate) use restored_snapshot::CapturePoint;
+pub(crate) use restored_snapshot::{capture, check_local_save};
 #[path = "materialized_roundtrip.rs"]
 mod materialized_roundtrip;
-#[cfg(all(test, unix))]
 use materialized_roundtrip::check_segment_indexes;
-#[cfg(all(test, unix))]
 use materialized_roundtrip::read_segments;
-#[cfg(all(test, unix))]
 pub(crate) use materialized_roundtrip::{inspect_restored_ready, prepare_restored, write_restored};
 
 const LEGACY_VERSION: i64 = 1002;
@@ -86,7 +81,7 @@ pub(crate) fn supports_version(version: i64) -> bool {
 }
 
 fn has_history_digest(version: i64) -> bool {
-    version == CAPTURE_VERSION || (cfg!(all(test, unix)) && version == RESTORED_VERSION)
+    matches!(version, CAPTURE_VERSION | RESTORED_VERSION)
 }
 
 fn bounded<T: Serialize>(
@@ -320,7 +315,6 @@ pub(crate) fn reserved_ids(imports: Option<&ImportHistory>) -> [(&'static str, B
     ]
 }
 
-#[cfg(all(test, unix))]
 pub(crate) fn check_new_write(connection: &Connection, write: &Write) -> Result<()> {
     let version = version(connection)?;
     if supports_version(version) {

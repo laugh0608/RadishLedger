@@ -498,6 +498,7 @@ impl Store {
             }
         };
         let book = read_book(&tx)?;
+        super::snapshot_store::materialized::check_local_save(&tx)?;
         before_commit(if is_category {
             SaveAttempt::Category(&receipt_id)
         } else {

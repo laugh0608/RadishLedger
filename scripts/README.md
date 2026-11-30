@@ -196,3 +196,5 @@ Android 的 `lib/main.dart` 使用 `--dart-define=RADISH_INTERNAL_LEDGER=true` �
 从文件恢复到独立空暂存的宿主回归复用上述 Rust A11 归档测试，并核对已有目标拒绝、重新打开和精确放弃。`test/restore_archive_test.dart` 使用独立 Go 归档向量，验证真实薄桥接、错误口令与前后台清理；系统文档选择器及强停后的新任务另在模拟器 release 验收。[恢复暂存契约](../docs/development/mobile-core-prototype.md#87-从实际归档恢复到空暂存并核对)
 
 候选准备和重开可在仓库根用 `CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core --test bootstrap_process restore_candidate_reopens_a11_under_the_same_identity_across_processes --jobs 4` 复验。独立进程经 stdin 使用合成平台钥，从真实 A11 归档重建候选，核对同身份续作、错误钥、缺库保全和空新队列。在 `apps/m0_probe` 执行 `flutter test --no-pub test/restore_archive_test.dart`，经真实薄桥接及平台替身核对认证取消、阻断、重试、页面重开和后台晚结果。实际 Android Keystore 认证与强停新 PID 使用另行确认的 release 目标。[候选验收](../docs/validation/portability-cases.md#513-android-候选账簿准备与重开)
+
+同一 Rust 进程用例还覆盖已选账簿的旧操作拒绝、保存前后 SIGKILL、同交易重开、`0.2` 回读认证及空目标恢复。Flutter 用例从正常活动入口核对设备保护替身分别授权保存、查询和再次归档。实际下载与系统认证使用另行确认的 release 目标。[已选账簿验收](../docs/validation/portability-cases.md#515-android-已选账簿写入与再次归档)

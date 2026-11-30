@@ -19,7 +19,6 @@ pub(crate) mod materialization;
 #[cfg(all(test, unix))]
 #[path = "restore_selection.rs"]
 mod restore_selection;
-#[cfg(all(test, unix))]
 #[path = "restore_roundtrip.rs"]
 mod roundtrip;
 #[cfg(test)]
@@ -35,10 +34,14 @@ pub struct Ticket {
     target_id: String,
     archive_id: [u8; 16],
     input_sha256: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    restored: bool,
 }
 impl Ticket {
     pub(crate) fn same_archive(&self, other: &Self) -> bool {
-        self.archive_id == other.archive_id && self.input_sha256 == other.input_sha256
+        self.archive_id == other.archive_id
+            && self.input_sha256 == other.input_sha256
+            && self.restored == other.restored
     }
 
     pub fn task_id(&self) -> &str {
@@ -46,6 +49,9 @@ impl Ticket {
     }
     pub fn target_id(&self) -> &str {
         &self.target_id
+    }
+    pub(crate) fn is_restored(&self) -> bool {
+        self.restored
     }
     pub(crate) fn validate(&self) -> Result<()> {
         crate::store::valid_id(&self.task_id)?;
@@ -138,6 +144,7 @@ impl Task {
                 target_id: crate::random_id()?,
                 archive_id,
                 input_sha256: crate::crypto::hex(&Sha256::digest(input)),
+                restored: input[10..12] == [0, 2],
             },
             key: DbKey::random()?,
             allow_create: Mutex::new(true),
@@ -168,18 +175,26 @@ impl Task {
         cancel: &AtomicBool,
     ) -> Result<OpenedArchive> {
         self.check_input(input, cancel)?;
-        let opened = archive_container::open(input, password, limits, cancel)?;
+        if self.ticket.is_restored() {
+            return Err(mismatch());
+        }
+        let archive_container::restored::Opened::Legacy(opened) =
+            archive_container::restored::open(input, password, limits, cancel)?
+        else {
+            return Err(mismatch());
+        };
         if *opened.archive_id() != self.ticket.archive_id {
             return Err(mismatch());
         }
         restore_store::check_payload(opened.contents(), limits, cancel)?;
-        Ok(opened)
+        Ok(*opened)
     }
 
     fn check_input(&self, input: &[u8], cancel: &AtomicBool) -> Result<()> {
         self.ticket.validate()?;
         check_cancel(cancel)?;
         if input.len() > archive_container::MAX_PAYLOAD + 328
+            || (input.get(10..12) == Some(&[0, 2])) != self.ticket.restored
             || crate::crypto::hex(&Sha256::digest(input)) != self.ticket.input_sha256
         {
             return Err(mismatch());

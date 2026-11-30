@@ -4,8 +4,12 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'archive_download.dart';
+import 'archive_form.dart';
 import 'bootstrap.dart';
 import 'internal_ledger.dart';
+import 'local_book.dart';
+import 'monthly_summary.dart';
 import 'restore_archive.dart';
 import 'restore_candidate.dart';
 import 'restored_facts.dart';
@@ -37,6 +41,8 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
   LedgerUnlock _unlock = LedgerUnlock.password;
   _SwitchPreview? _preview;
   Map<String, dynamic>? _opened;
+  LocalBook? _book;
+  bool _archiveReview = false;
   bool _busy = false;
   bool _prompt = false;
   int _epoch = 0;
@@ -81,9 +87,15 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
     }
     setState(() {
       _preview = null;
-      _opened = null;
+      _lockBook();
       _message = _busy ? '已停止等待。请核对实际活动账簿。' : null;
     });
+  }
+
+  void _lockBook() {
+    _opened = null;
+    _book = null;
+    _archiveReview = false;
   }
 
   Future<void> _cancelPrompt() async {
@@ -103,6 +115,17 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
   String _explain(Object error) => switch (error) {
     BootstrapFailure(code: 'selection_stale') => '活动账簿或账务已有变化，请重新核对。',
     BootstrapFailure(code: 'selection_uncertain') => '切换结果待核对，请按当前选择重新解锁。',
+    BootstrapFailure(code: 'local_save_uncertain') => '保存结果待核对，请重新解锁并查看流水。',
+    BootstrapFailure(code: 'archived_operation') => '归档历史中的意图已保全。请重新录入这笔记录。',
+    BootstrapFailure(
+      code: 'stale_revision' ||
+          'stale_candidates' ||
+          'stale_entry_page' ||
+          'stale_month_summary',
+    ) =>
+      '账务已有变化，请重新解锁核对。',
+    BootstrapFailure(code: 'archive_publish_uncertain') =>
+      '归档保存结果待核对，请查看 Download/RadishLedger。',
     BootstrapFailure(
       code: 'authentication_failed' || 'invalid_recovery' || 'invalid_password',
     ) =>
@@ -114,7 +137,7 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
           'item_invalidated',
     ) =>
       '当前系统保护不可用。原账簿、候选和归档保留。',
-    BootstrapFailure(code: 'user_cancelled' || 'interrupted') =>
+    BootstrapFailure(code: 'user_cancelled' || 'interrupted' || 'cancelled') =>
       '已停止设备认证，原材料保留。',
     BootstrapFailure(:final code) => '活动账簿操作未完成（$code），原材料保留。',
     _ => '无法核对活动账簿，原材料保留。',
@@ -134,14 +157,23 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
     } finally {
       if (mounted) {
         try {
-          _location = await _ledger.locate();
+          final previous = _location?.selection;
+          final location = await _ledger.locate();
+          if (mounted) {
+            _location = location;
+            if (previous?.id != location.selection?.id ||
+                previous?.candidate != location.selection?.candidate ||
+                previous?.generation != location.selection?.generation) {
+              _lockBook();
+            }
+          }
           if (_location?.selection != null) {
             _preview?.clear();
             _preview = null;
           }
         } catch (error) {
           _location = null;
-          _opened = null;
+          _lockBook();
           _message ??= _explain(error);
         }
       }
@@ -247,37 +279,167 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
     }
   });
 
-  Future<void> _openSelected() => _run((epoch) async {
-    _opened = null;
-    final selection = _location!.selection!;
+  Future<Uint8List> _authenticate(
+    ActiveRestoreSelection selection,
+    int epoch,
+  ) async {
+    FocusManager.instance.primaryFocus?.unfocus();
     final platform = _ledger.service.platform;
     if ((await platform.capabilities())['supported'] != true) {
       throw const BootstrapFailure('authentication_unavailable');
     }
     _requireCurrent(epoch);
     _prompt = true;
-    Uint8List? secret;
     try {
-      secret = await platform.read(selection.candidate, selection.generation);
+      final secret = await platform.read(
+        selection.candidate,
+        selection.generation,
+      );
+      if (!mounted || _epoch != epoch) {
+        secret.fillRange(0, secret.length, 0);
+        throw const BootstrapFailure('interrupted');
+      }
+      return secret;
+    } finally {
       _prompt = false;
-      _requireCurrent(epoch);
+    }
+  }
+
+  Future<void> _openSelected() => _run((epoch) async {
+    _lockBook();
+    final selection = _location!.selection!;
+    final secret = await _authenticate(selection, epoch);
+    try {
       final report = await _core({
         'kind': 'openSelectedRestore',
         'candidate': selection.candidate,
         'selection': selection.id,
       }, secret);
       _requireCurrent(epoch);
-      if (report['selection'] != selection.id ||
-          report['candidate'] != selection.candidate ||
-          report['activeQueueCount'] != 0) {
+      final queued = report['activeQueueCount'];
+      if (!selection.matches(report) || queued is! int || queued < 0) {
         throw const BootstrapFailure('invalid_response');
       }
+      final book = report['bookUnavailable'] == 'local_reference_limit'
+          ? null
+          : LocalBook.fromReport(report);
       _opened = RestoreArchive.verifiedReport(report);
+      _book = book;
+      if (report['lastSaveCommitted'] case final bool committed) {
+        _message = committed ? '最近核对的保存已提交。' : '最近核对的保存未提交，请先核对流水。';
+      }
     } finally {
-      _prompt = false;
-      if (secret != null) secret.fillRange(0, secret.length, 0);
+      secret.fillRange(0, secret.length, 0);
     }
   });
+
+  Future<void> _operate(
+    Map<String, Object?> operation,
+    void Function(Map<String, dynamic>) receive, {
+    bool saving = false,
+  }) => _run((epoch) async {
+    final selection = _location!.selection!;
+    final input = await _authenticate(selection, epoch);
+    try {
+      final report = await _core(selection.action(operation), input);
+      _requireCurrent(epoch);
+      if (!selection.matches(report)) {
+        throw const BootstrapFailure('invalid_response');
+      }
+      receive(report);
+    } catch (error) {
+      if (mounted && epoch == _epoch) {
+        final code = error is BootstrapFailure ? error.code : 'internal_error';
+        if (saving &&
+            const {
+              'local_save_uncertain',
+              'bootstrap_publish_uncertain',
+              'internal_error',
+              'invalid_output',
+              'invalid_response',
+            }.contains(code)) {
+          _lockBook();
+          throw const BootstrapFailure('local_save_uncertain');
+        }
+        if (const {
+          'invalid_response',
+          'selection_stale',
+          'selection_uncertain',
+          'selection_mismatch',
+          'stale_revision',
+          'stale_candidates',
+          'stale_entry_page',
+          'stale_month_summary',
+        }.contains(code)) {
+          _lockBook();
+        }
+      }
+      rethrow;
+    } finally {
+      input.fillRange(0, input.length, 0);
+    }
+  });
+
+  Future<bool> _save(Map<String, Object?> command) async {
+    var saved = false;
+    await _operate({'kind': 'saveLocal', 'command': command}, (report) {
+      final book = LocalBook.fromReport(report);
+      if (book.lastSaveCommitted != true) {
+        throw const BootstrapFailure('invalid_response');
+      }
+      _book = book;
+      _opened = null;
+      _message = command['kind'] == 'deleteEntry' ? '已删除这笔收支' : '已保存到本机';
+      saved = true;
+    }, saving: true);
+    return saved && _book != null;
+  }
+
+  Future<EntryPage?> _readPage(int index) async {
+    final book = _book!;
+    EntryPage? page;
+    await _operate({
+      'kind': 'readEntries',
+      'index': index,
+      'sequence': book.firstPage.sequence,
+    }, (report) => page = book.readPage(report, index));
+    return _book == null ? null : page;
+  }
+
+  Future<MonthlySummary?> _readMonth(String month) async {
+    final sequence = _book!.firstPage.sequence;
+    MonthlySummary? summary;
+    await _operate(
+      {'kind': 'readMonth', 'month': month, 'sequence': sequence},
+      (report) => summary = MonthlySummary.fromReport(report, month, sequence),
+    );
+    return _book == null ? null : summary;
+  }
+
+  Future<String?> _export(String name, Uint8List password) async {
+    String? actual;
+    try {
+      await _run((epoch) async {
+        final selection = _location!.selection!;
+        final input = await _authenticate(selection, epoch);
+        final result = await exportArchive(
+          directory: _ledger.service.directory,
+          run: InternalLedger.run,
+          selection: selection,
+          unlock: LedgerUnlock.system.name,
+          name: name,
+          local: input,
+          password: password,
+          active: () => mounted && epoch == _epoch,
+        );
+        _requireCurrent(epoch);
+        actual = result.report['archiveName'] as String;
+      });
+      return _book == null && _opened == null ? null : actual;
+    } finally {
+      password.fillRange(0, password.length, 0);
+    }
+  }
 
   List<Widget> _originalCredential() => [
     TextField(
@@ -309,6 +471,7 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
     final state = _location?.state;
     final preview = _preview?.report;
     final opened = _opened;
+    final book = _book;
     final selection = _location?.selection;
     return PopScope(
       canPop: !_busy,
@@ -321,11 +484,54 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
           child: ListView(
             padding: const EdgeInsets.all(20),
             children: [
-              if (opened != null && selection != null) ...[
+              if ((book != null || opened != null) && selection != null) ...[
                 const Text('已解锁并核对活动账簿'),
                 Text('候选编号 ${selection.candidate.substring(0, 12)}'),
-                ...restoredFacts(opened),
-                const Text('新发送队列为空。'),
+                if (opened != null) ...[
+                  ...restoredFacts(opened, sequenceLabel: '活动账簿序号'),
+                  if (opened['activeQueueCount'] == 0)
+                    const Text('新发送队列为空。')
+                  else
+                    Text('本机待发送意图 ${opened['activeQueueCount']}'),
+                ],
+                if (book != null)
+                  LocalBookPanel(
+                    book: book,
+                    unlock: LedgerUnlock.system,
+                    credential: _credential,
+                    busy: _busy,
+                    message: _message,
+                    clearMessage: () => setState(() => _message = null),
+                    save: _save,
+                    readPage: _readPage,
+                    readMonth: _readMonth,
+                    export: _export,
+                  )
+                else ...[
+                  const Text('账户或分类超过内部记账界面的 256 项上限。仍可核对账务和新建归档。'),
+                  if (_archiveReview)
+                    ArchiveForm(
+                      credential: _credential,
+                      unlock: LedgerUnlock.system,
+                      busy: _busy,
+                      message: _message,
+                      save: _export,
+                      leave: () => setState(() {
+                        _archiveReview = false;
+                        _message = null;
+                      }),
+                    )
+                  else
+                    OutlinedButton(
+                      onPressed: _busy
+                          ? null
+                          : () => setState(() {
+                              _archiveReview = true;
+                              _message = null;
+                            }),
+                      child: const Text('新建加密归档'),
+                    ),
+                ],
               ] else if (state ==
                   InternalLedgerState.pendingOriginalSwitch) ...[
                 const Text('发布中断，需核对原活动选择。'),
@@ -355,7 +561,7 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
                     '原账簿账户 ${preview['original']['accounts']} · 本机待发送意图 ${preview['original']['queued']}',
                   ),
                 ],
-                const Text('切换会让原账簿退出活动槽，原账簿和归档保留。当前恢复后的活动账簿仅可解锁核对。'),
+                const Text('切换会让原账簿退出活动槽，原账簿和归档保留。解锁活动账簿后可以继续记账和创建归档。'),
                 FilledButton(
                   onPressed: _busy ? null : _confirm,
                   child: const Text('确认切换活动账簿'),
@@ -383,7 +589,7 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
                 const LinearProgressIndicator(),
                 TextButton(onPressed: _stop, child: const Text('停止等待')),
               ],
-              if (_message != null)
+              if (_message != null && book == null && !_archiveReview)
                 Semantics(liveRegion: true, child: Text(_message!)),
             ],
           ),

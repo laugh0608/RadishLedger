@@ -7,7 +7,10 @@ String restoredMoney(String minor) {
   return '${value.isNegative ? '-' : ''}¥${digits.substring(0, split)}.${digits.substring(split)}';
 }
 
-List<Widget> restoredFacts(Map<String, dynamic> report) => [
+List<Widget> restoredFacts(
+  Map<String, dynamic> report, {
+  String sequenceLabel = '归档快照序号',
+}) => [
   Text('净资产 ${restoredMoney(report['netAssetsMinor'])}'),
   if ((report['accounts'] as int) > 8) const Text('按账户标识列出前 8 个余额'),
   for (final row in (report['balances'] as List).cast<Map>())
@@ -20,5 +23,5 @@ List<Widget> restoredFacts(Map<String, dynamic> report) => [
   ),
   Text('修订 ${report['revisions']} · 历史意图 ${report['intents']}'),
   Text('当前删除 ${report['deleted']} · 未决候选 ${report['candidates']}'),
-  Text('归档快照序号 ${report['sequence']}，其他设备的未同步范围未知。'),
+  Text('$sequenceLabel ${report['sequence']}，其他设备的未同步范围未知。'),
 ];

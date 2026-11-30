@@ -371,6 +371,18 @@ fn restore_candidate_reopens_a11_under_the_same_identity_across_processes() {
     assert_eq!(pending["state"], "pendingCandidateSwitch");
     assert_eq!(writer(category).0["error"]["code"], "selection_uncertain");
     let open = json!({"kind":"openSelectedRestore","candidate":candidate,"selection":pending["selection"]});
+    let selected = |operation| {
+        json!({"kind":"selectedLedger","candidate":candidate,
+        "selection":pending["selection"],"operation":operation})
+    };
+    assert_eq!(
+        active(
+            selected(json!({"kind":"readEntries","index":0,"sequence":0})),
+            &platform_key,
+        )
+        .0["error"]["code"],
+        "selection_uncertain"
+    );
     assert_eq!(
         active(open.clone(), &second_key).0["error"]["code"],
         "authentication_failed"
@@ -382,7 +394,108 @@ fn restore_candidate_reopens_a11_under_the_same_identity_across_processes() {
     assert_eq!(verified["activeQueueCount"], 0);
     assert_eq!(verified["candidate"], *candidate);
     assert_eq!(locate()["state"], "selectedRestore");
-    assert_eq!(ok(active(open, &platform_key)).0, verified);
+    assert_eq!(ok(active(open.clone(), &platform_key)).0, verified);
+    let account = verified["book"]["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "cash")
+        .unwrap();
+    let category = verified["book"]["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "expense")
+        .unwrap();
+    let event = "00000000000000000000000000000202";
+    let expense = json!({"kind":"saveLocal","command":{"kind":"entry", "direction":"expense",
+        "amountYuan":"0.37","businessDate":"2026-11-29","accountId":account["id"],"categoryId":category["id"],
+        "identity":{"operationId":"00000000000000000000000000000201","eventId":event,
+        "revisionId":"00000000000000000000000000000203"}}});
+    let mut replay = expense.clone();
+    replay["command"]["identity"]["operationId"] = seeded["audit"]["operations"][0].clone();
+    assert_eq!(
+        active(selected(replay), &platform_key).0["error"]["code"],
+        "archived_operation"
+    );
+    let mut stale = selected(expense.clone());
+    stale["selection"] = json!("00000000000000000000000000000204");
+    assert_eq!(
+        active(stale, &platform_key).0["error"]["code"],
+        "selection_stale"
+    );
+    assert_eq!(ok(active(open.clone(), &platform_key)).0, verified);
+    let kill_save = |point| {
+        let worker = start(
+            directory,
+            active_run,
+            selected(expense.clone()),
+            Some(point),
+            &platform_key,
+        );
+        kill_at_marker(&directory.join("restore-save-paused.json"), worker, point);
+    };
+    kill_save("selectedSavePrepared");
+    let rolled_back = ok(active(open.clone(), &platform_key)).0;
+    assert_eq!(rolled_back["lastSaveCommitted"], false);
+    assert_eq!(rolled_back["book"], verified["book"]);
+    assert_eq!(rolled_back["activeQueueCount"], 0);
+    kill_save("selectedSaveCommitted");
+    let committed = ok(active(open, &platform_key)).0;
+    for (field, value) in [
+        ("lastSaveCommitted", json!(true)),
+        ("netAssetsMinor", json!("17963")),
+        ("revisions", json!(9)),
+        ("intents", json!(7)),
+        ("activeQueueCount", json!(1)),
+        ("deleted", json!(1)),
+        ("candidates", json!(2)),
+    ] {
+        assert_eq!(committed[field], value, "{field}");
+    }
+    assert_eq!(committed["candidate"], *candidate);
+    assert_eq!(committed["selection"], pending["selection"]);
+    let repeated = ok(active(selected(expense), &platform_key)).0;
+    assert_eq!(committed["book"], repeated["book"]);
+    let sequence = &committed["book"]["sequence"];
+    let page = ok(active(
+        selected(json!({"kind":"readEntries","index":0,"sequence":sequence})),
+        &platform_key,
+    ))
+    .0;
+    assert_eq!(page["entryPage"]["recentEntries"][0]["id"], event);
+    assert_eq!(page["entryPage"]["recentEntries"][0]["amountMinor"], "37");
+    let month = ok(active(
+        selected(json!({"kind":"readMonth","month":"2026-11","sequence":sequence})),
+        &platform_key,
+    ))
+    .0;
+    assert_eq!(month["monthSummary"]["grossExpenseMinor"], "37");
+
+    let second_password = b"public synthetic selected ledger archive";
+    let reexport = directory.join("archive-selected");
+    std::fs::create_dir(&reexport).unwrap();
+    let input = Zeroizing::new([&platform_key[..], second_password].concat());
+    let archived = ok(active(
+        selected(json!({"kind":"prepareArchive","stage":"archive-selected",
+        "archive_bytes":second_password.len()})),
+        &input,
+    ))
+    .0;
+    assert_eq!(archived["selection"], pending["selection"]);
+    let restored_cipher = std::fs::read(reexport.join("sealed")).unwrap();
+    assert_eq!(restored_cipher[10..12], [0, 2]);
+    std::fs::write(reexport.join("readback"), &restored_cipher).unwrap();
+    let verify =
+        json!({"kind":"verifyArchive","stage":"archive-selected","digest":archived["digest"]});
+    assert_eq!(
+        active(verify.clone(), password).0["error"]["code"],
+        "archive_unlock_failed"
+    );
+    assert_eq!(ok(active(verify, second_password)).0["verified"], true);
+    assert_reexport_restores_to_empty_target(&restored_cipher, second_password, candidate, event);
+
+    let category = "00000000000000000000000000000191";
     assert_eq!(writer(category).0["error"]["code"], "selection_stale");
     assert_eq!(hashes(&active_dir), preserved);
     assert_eq!(hashes(&original), original_hashes);
@@ -396,6 +509,74 @@ fn restore_candidate_reopens_a11_under_the_same_identity_across_processes() {
         active(json!({"kind":"locate"}), &[]).0["error"]["code"],
         "selection_mismatch"
     );
+}
+
+fn assert_reexport_restores_to_empty_target(
+    cipher: &[u8],
+    password: &[u8],
+    source_candidate: &Value,
+    event: &str,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let run = "00000000000000000000000000000001";
+    let stage = cache.path().join("archive-reimport");
+    std::fs::create_dir(&stage).unwrap();
+    std::fs::write(stage.join("source.rla"), cipher).unwrap();
+    let (prepared, stage_key) = ok(call(
+        cache.path(),
+        run,
+        json!({"kind":"prepareRestore","stage":"archive-reimport"}),
+        password,
+    ));
+    let ticket = &prepared["ticket"];
+    let target = |action, secret: &[u8]| ok(call(root.path(), run, action, secret));
+    assert_eq!(target(json!({"kind":"locate"}), &[]).0["state"], "empty");
+    let input = Zeroizing::new([&stage_key[..], password].concat());
+    let registered = target(
+        json!({"kind":"registerRestoreCandidate","stage":"archive-reimport",
+        "ticket":ticket,"input_directory":cache.path()}),
+        &input,
+    )
+    .0;
+    let candidate = &registered["candidate"];
+    assert_ne!(candidate, source_candidate);
+    let (_, key) = target(
+        json!({"kind":"newRestoreProtection","candidate":candidate}),
+        &[],
+    );
+    let input = Zeroizing::new([&key[..], &stage_key[..], password].concat());
+    target(
+        json!({"kind":"prepareRestoreCandidate","candidate":candidate,"stage":"archive-reimport",
+        "ticket":ticket,"input_directory":cache.path()}),
+        &input,
+    );
+    let preview = target(
+        json!({"kind":"previewRestoreSwitch","candidate":candidate}),
+        &key,
+    )
+    .0;
+    assert_eq!(preview["original"]["state"], "empty");
+    target(
+        json!({"kind":"confirmRestoreSwitch","candidate":candidate,"confirmation":preview["confirmation"]}),
+        &key,
+    );
+    let located = target(json!({"kind":"locate"}), &[]).0;
+    let reopened = target(json!({"kind":"openSelectedRestore","candidate":candidate,"selection":located["selection"]}), &key).0;
+    for (field, value) in [
+        ("netAssetsMinor", json!("17963")),
+        ("revisions", json!(9)),
+        ("intents", json!(8)),
+        ("activeQueueCount", json!(0)),
+        ("deleted", json!(1)),
+        ("candidates", json!(2)),
+        ("lastSaveCommitted", Value::Null),
+    ] {
+        assert_eq!(reopened[field], value, "{field}");
+    }
+    assert_eq!(reopened["book"]["recentEntries"][0]["id"], event);
+    assert_eq!(reopened["book"]["recentEntries"][0]["amountMinor"], "37");
+    assert_eq!(std::fs::read(stage.join("source.rla")).unwrap(), cipher);
 }
 fn kill_at(directory: &Path, run: &str, child: Child, point: &str) {
     kill_at_marker(

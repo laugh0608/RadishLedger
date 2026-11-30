@@ -13,7 +13,7 @@ enum InternalLedgerState {
   selectedRestore,
 }
 
-enum LedgerUnlock { password, recovery }
+enum LedgerUnlock { password, recovery, system }
 
 typedef LedgerIdentity = (String, String);
 typedef InternalLedgerLocation = ({
@@ -40,6 +40,18 @@ class ActiveRestoreSelection {
   final String candidate;
   final String generation;
   final bool originalPresent;
+
+  Map<String, Object?> action(Map<String, Object?> operation) => {
+    'kind': 'selectedLedger',
+    'candidate': candidate,
+    'selection': id,
+    'operation': operation,
+  };
+
+  bool matches(Map<String, dynamic> report) =>
+      report['candidate'] == candidate &&
+      report['selection'] == id &&
+      report['ready'] == true;
 }
 
 /// Android 实验目录内的单一位置。账簿与设备身份由 Rust 独立生成。

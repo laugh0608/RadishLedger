@@ -96,10 +96,11 @@ class _ArchiveFormState extends State<ArchiveForm> {
             suffixText: '.rla',
           ),
         ),
-        secretField(
-          widget.unlock == LedgerUnlock.password ? '归档用本地口令' : '归档用恢复材料',
-          widget.credential,
-        ),
+        if (widget.unlock != LedgerUnlock.system)
+          secretField(
+            widget.unlock == LedgerUnlock.password ? '归档用本地口令' : '归档用恢复材料',
+            widget.credential,
+          ),
         secretField('独立归档口令', password),
         secretField('确认归档口令', repeat),
         if (error ?? widget.message case final message?)

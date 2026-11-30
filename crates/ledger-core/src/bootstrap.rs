@@ -17,6 +17,8 @@ mod archive;
 mod restore_candidate;
 #[path = "bootstrap_restore_selection.rs"]
 mod restore_selection;
+#[path = "bootstrap_selected_ledger.rs"]
+mod selected_ledger;
 
 const SAVE_ATTEMPT: &str = "save-attempt.json";
 
@@ -62,6 +64,8 @@ pub enum Point {
     LocalSaveCommitted,
     RestoreSwitchPending,
     RestoreSwitchPublished,
+    SelectedSavePrepared,
+    SelectedSaveCommitted,
 }
 
 #[derive(Deserialize)]
@@ -154,6 +158,11 @@ pub enum Action {
     OpenSelectedRestore {
         candidate: String,
         selection: String,
+    },
+    SelectedLedger {
+        candidate: String,
+        selection: String,
+        operation: selected_ledger::Operation,
     },
     ResolveOriginalRestoreSwitch {
         selection: String,
@@ -436,16 +445,7 @@ impl Bootstrap {
                 )?;
                 point(files, Point::LocalSavePrepared, pause_at)
             })
-            .map_err(|mut error| {
-                if matches!(
-                    error.code,
-                    "storage_error" | "bootstrap_publish_uncertain" | "fault_timeout"
-                ) {
-                    error.code = "local_save_uncertain";
-                    error.message = "保存结果未定，重新解锁后核对上次保存";
-                }
-                error
-            })?;
+            .map_err(local_save_error)?;
         point(files, Point::LocalSaveCommitted, pause_at)
             .map_err(|_| CoreError::new("local_save_uncertain", "重新解锁后核对上次保存"))?;
         Ok(Reply::public(self.local_report(
@@ -454,6 +454,17 @@ impl Bootstrap {
             Some(true),
         )))
     }
+}
+
+fn local_save_error(mut error: CoreError) -> CoreError {
+    if matches!(
+        error.code,
+        "storage_error" | "bootstrap_publish_uncertain" | "fault_timeout"
+    ) {
+        error.code = "local_save_uncertain";
+        error.message = "保存结果未定，重新解锁后核对上次保存";
+    }
+    error
 }
 
 fn active_generation(files: &Files) -> Result<Option<String>> {
@@ -704,6 +715,21 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
             );
         }
         _ => {}
+    }
+    if let Action::SelectedLedger {
+        candidate,
+        selection,
+        operation,
+    } = request.action
+    {
+        return selected_ledger::run(
+            &request.directory,
+            &candidate,
+            &selection,
+            operation,
+            input,
+            request.pause_at,
+        );
     }
     if let Action::VerifyArchive { stage, digest } = &request.action {
         archive::verify(&request.directory, stage, *digest, input)?;

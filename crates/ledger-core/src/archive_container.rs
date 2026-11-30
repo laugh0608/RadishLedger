@@ -12,7 +12,6 @@ use zeroize::Zeroizing;
 pub mod files;
 #[path = "archive_json.rs"]
 pub(crate) mod json;
-#[cfg(all(test, unix))]
 #[path = "archive_restored.rs"]
 pub(crate) mod restored;
 #[cfg(test)]
@@ -184,7 +183,6 @@ fn decrypt(
 #[repr(u16)]
 enum Version {
     Legacy = 1,
-    #[cfg(all(test, unix))]
     Restored = 2,
 }
 
@@ -221,15 +219,10 @@ impl Header {
         let minor = u16::from_be_bytes([p[10], p[11]]);
         let version = match minor {
             1 => Version::Legacy,
-            #[cfg(all(test, unix))]
             2 if max_version == Version::Restored => Version::Restored,
             _ => return Err(unsupported()),
         };
-        if minor > max_version as u16
-            || p[8..10] != [0; 2]
-            || p[16..18] != 1_u16.to_be_bytes()
-            || p[20..24] != [0; 4]
-        {
+        if p[8..10] != [0; 2] || p[16..18] != 1_u16.to_be_bytes() || p[20..24] != [0; 4] {
             return Err(unsupported());
         }
         if u32::from_be_bytes(p[12..16].try_into().map_err(|_| invalid())?) != HEADER as u32 {
@@ -404,7 +397,6 @@ fn check_manifest(version: Version, bytes: &[u8], payload: &[u8], limits: Limits
     let source = read_u32(bytes, 12)?;
     let mut total: usize = match version {
         Version::Legacy if matches!(source, 1..=3) => 0,
-        #[cfg(all(test, unix))]
         Version::Restored if source >= 2 => source as usize,
         _ => return Err(payload_error()),
     };

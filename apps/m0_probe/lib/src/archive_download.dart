@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'bootstrap.dart';
+import 'internal_ledger.dart';
 import 'probe.dart';
 
 const _downloads = MethodChannel('radishledger/internal/archive');
@@ -9,7 +10,8 @@ const _downloads = MethodChannel('radishledger/internal/archive');
 Future<BootstrapResult> exportArchive({
   required String directory,
   required String run,
-  required (String, String) identity,
+  (String, String)? identity,
+  ActiveRestoreSelection? selection,
   required String unlock,
   required String name,
   required Uint8List local,
@@ -25,6 +27,9 @@ Future<BootstrapResult> exportArchive({
   }
 
   try {
+    if ((identity == null) == (selection == null)) {
+      throw const BootstrapFailure('invalid_selection');
+    }
     if (password.isEmpty ||
         password.length > 80 ||
         local.isEmpty ||
@@ -37,24 +42,27 @@ Future<BootstrapResult> exportArchive({
     final secret = Uint8List(local.length + password.length)
       ..setAll(0, local)
       ..setAll(local.length, password);
+    final operation = <String, Object?>{
+      'kind': 'prepareArchive',
+      'stage': stage,
+      'archive_bytes': password.length,
+    };
     prepared = await callBootstrap(
       BridgeCandidate.thin,
       directory,
       run,
-      {
-        'kind': 'prepareArchive',
-        'unlock': unlock,
-        'stage': stage,
-        'archive_bytes': password.length,
-      },
+      selection?.action(operation) ?? {...operation, 'unlock': unlock},
       secret,
       expectedIdentity: identity,
     );
     prepared.requireSuccess();
     final digest = prepared.report['digest'];
-    if (prepared.report['vault'] != identity.$1 ||
-        prepared.report['device'] != identity.$2 ||
-        prepared.report['ready'] != true ||
+    final authorized =
+        selection?.matches(prepared.report) ??
+        (prepared.report['vault'] == identity!.$1 &&
+            prepared.report['device'] == identity.$2 &&
+            prepared.report['ready'] == true);
+    if (!authorized ||
         prepared.secret.isNotEmpty ||
         digest is! List ||
         digest.length != 32 ||

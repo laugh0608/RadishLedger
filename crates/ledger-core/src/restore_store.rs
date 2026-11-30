@@ -6,7 +6,6 @@ use crate::restore_stage::{Point, Ticket, check_cancel, mismatch};
 use serde::de::DeserializeOwned;
 use std::sync::atomic::AtomicBool;
 
-#[cfg(all(test, unix))]
 #[path = "restore_roundtrip_db.rs"]
 pub(crate) mod roundtrip;
 

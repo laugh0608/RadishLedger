@@ -147,6 +147,7 @@ void main() {
     Uint8List? key;
     var supported = true;
     var attempts = 0;
+    var reads = 0;
     var cancellations = 0;
     Completer<void>? delayRead;
     messenger.setMockMethodCallHandler(SystemProtection.channel, (call) async {
@@ -164,6 +165,7 @@ void main() {
         return {'created': true};
       }
       expect(call.method, 'read');
+      reads++;
       final secret = key;
       if (secret == null) {
         throw PlatformException(
@@ -297,5 +299,57 @@ void main() {
     await _until(tester, () => find.text('已解锁并核对活动账簿').evaluate().isNotEmpty);
     expect(find.text('净资产 ¥0.00'), findsOneWidget);
     expect(find.text('候选编号 ${ready.id.substring(0, 12)}'), findsOneWidget);
+
+    final beforeSave = reads;
+    await _tap(tester, '新建账户');
+    Future<void> fill(String label, String value) async {
+      final field = find.widgetWithText(TextField, label);
+      await tester.ensureVisible(field);
+      await tester.enterText(field, value);
+    }
+
+    await fill('账户名称', '合成现金');
+    await fill('期初金额（CNY）', '12.34');
+    await fill('生效日期（YYYY-MM-DD）', '2026-11-01');
+    expect(find.widgetWithText(TextField, '保存用本地口令'), findsNothing);
+    await _tap(tester, '保存到本机');
+    await _until(tester, () => find.text('已保存到本机').evaluate().isNotEmpty);
+    expect(reads, beforeSave + 1);
+    expect(find.text('合成现金 · 现金 · ¥12.34'), findsOneWidget);
+
+    await _tap(tester, '查看月汇总');
+    await fill('业务月份（YYYY-MM）', '2026-11');
+    await _tap(tester, '读取月汇总');
+    await _until(tester, () => find.text('2026-11 月汇总').evaluate().isNotEmpty);
+    expect(reads, beforeSave + 2);
+    await _tap(tester, '返回账簿');
+
+    const download = MethodChannel('radishledger/internal/archive');
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(download, (call) async {
+      calls.add(call.method);
+      if (call.method == 'prepare') {
+        expect(call.arguments['name'], '合成再次归档.rla');
+        final stage = '${root.path}/${call.arguments['stage']}';
+        final cipher = File('$stage/sealed').readAsBytesSync();
+        expect(cipher.sublist(10, 12), [0, 2]);
+        File('$stage/readback').writeAsBytesSync(cipher);
+      }
+      if (call.method == 'publish') return '合成再次归档.rla';
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(download, null));
+    await _tap(tester, '新建加密归档');
+    expect(find.widgetWithText(TextField, '归档用本地口令'), findsNothing);
+    await fill('新文件名', '合成再次归档');
+    await fill('独立归档口令', 'public synthetic second generation');
+    await fill('确认归档口令', 'public synthetic second generation');
+    await _tap(tester, '保存新归档');
+    await _until(
+      tester,
+      () => find.textContaining('已回读认证并保存').evaluate().isNotEmpty,
+    );
+    expect(reads, beforeSave + 3);
+    expect(calls, ['prepare', 'publish']);
   });
 }

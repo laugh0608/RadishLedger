@@ -180,6 +180,9 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
   final _date = TextEditingController();
   final _month = TextEditingController();
   bool _archiving = false;
+  bool get _needsCredential => widget.unlock != LedgerUnlock.system;
+  bool get _missingCredential =>
+      _needsCredential && widget.credential.text.isEmpty;
   void _archive(bool open) {
     widget.clearMessage();
     widget.credential.clear();
@@ -491,10 +494,10 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
         ),
         _text(_date, account ? '生效日期（YYYY-MM-DD）' : '业务日期（YYYY-MM-DD）', 10),
       ],
-      _credentialField(deleting ? '删除' : '保存', enabled: hasReferences),
+      if (_needsCredential)
+        _credentialField(deleting ? '删除' : '保存', enabled: hasReferences),
       FilledButton(
-        onPressed:
-            widget.busy || !hasReferences || widget.credential.text.isEmpty
+        onPressed: widget.busy || !hasReferences || _missingCredential
             ? null
             : () => _save(form),
         child: Text(deleting ? '确认删除' : '保存到本机'),
@@ -565,11 +568,9 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
       return [
         Text('查询月汇总', style: Theme.of(context).textTheme.titleMedium),
         _text(_month, '业务月份（YYYY-MM）', 7),
-        _credentialField('查询'),
+        if (_needsCredential) _credentialField('查询'),
         FilledButton(
-          onPressed: widget.busy || widget.credential.text.isEmpty
-              ? null
-              : _readMonth,
+          onPressed: widget.busy || _missingCredential ? null : _readMonth,
           child: const Text('读取月汇总'),
         ),
         if (widget.message case final message?)
@@ -628,9 +629,9 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
       style: Theme.of(context).textTheme.titleMedium,
     ),
     if (_requestedPage case final next?) ...[
-      _credentialField('翻页'),
+      if (_needsCredential) _credentialField('翻页'),
       FilledButton(
-        onPressed: widget.busy || widget.credential.text.isEmpty
+        onPressed: widget.busy || _missingCredential
             ? null
             : () => _readPage(next),
         child: Text('读取第 ${next + 1} 页'),

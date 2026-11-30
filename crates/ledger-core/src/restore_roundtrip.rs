@@ -18,7 +18,7 @@ impl Task {
         }
     }
 
-    pub(super) fn prepare_restored(
+    pub(crate) fn prepare_restored(
         &self,
         parent: &Path,
         input: &[u8],
@@ -26,7 +26,7 @@ impl Task {
         limits: Limits,
         cancel: &AtomicBool,
         mut observe: impl FnMut(Point) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<RestoredContents> {
         let contents = self.authenticate_restored(input, password, limits, cancel)?;
         let payload = contents.encode(limits, cancel)?;
         drop(contents);
@@ -53,13 +53,15 @@ impl Task {
         drop(payload);
         observe(Point::Written)?;
         check_cancel(cancel)?;
-        RestoredStageDb::open(&path, &self.key, &self.ticket)?.verify(&digest, limits, cancel)?;
+        let contents = RestoredStageDb::open(&path, &self.key, &self.ticket)?
+            .verify(&digest, limits, cancel)?;
         observe(Point::Verified)?;
         check_cancel(cancel)?;
-        materialization::sync_database(&files.path)
+        materialization::sync_database(&files.path)?;
+        Ok(contents)
     }
 
-    pub(super) fn inspect_restored_locked<T>(
+    pub(crate) fn inspect_restored_locked<T>(
         &self,
         parent: &Path,
         input: &[u8],
@@ -82,7 +84,7 @@ impl Task {
         checked(contents, digest)
     }
 
-    pub(super) fn abandon_restored(&self, parent: &Path) -> Result<()> {
+    pub(crate) fn abandon_restored(&self, parent: &Path) -> Result<()> {
         self.abandon_checked(
             parent,
             |_| Ok(()),

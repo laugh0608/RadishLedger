@@ -1,8 +1,8 @@
 //! 已核对暂存到独立 SQLCipher 候选。活动选择由独立入口负责。
 use super::*;
-#[cfg(all(test, unix))]
 use crate::archive_container::restored::RestoredContents;
 use crate::bootstrap_files as io;
+use crate::store::Store;
 use crate::store::snapshot_store::materialized;
 use std::fs::File;
 #[cfg(all(test, unix))]
@@ -60,6 +60,7 @@ impl Candidate {
             target_id: crate::random_id()?,
             archive_id: source.archive_id,
             input_sha256: fingerprint(source)?,
+            restored: source.restored,
         })
     }
 
@@ -111,21 +112,38 @@ impl Candidate {
         parent: &Path,
         limits: Limits,
     ) -> Result<Contents> {
+        self.with_store(source, parent, false, |store| {
+            materialized::inspect_ready(&store, limits, &AtomicBool::new(false))
+        })
+    }
+
+    pub(crate) fn with_store<T>(
+        &self,
+        source: &Ticket,
+        parent: &Path,
+        writable: bool,
+        use_store: impl FnOnce(Store) -> Result<T>,
+    ) -> Result<T> {
         self.check_stage(source)?;
         let target = files::Files::acquire(parent, &self.ticket, false)?;
         target.require_preparing()?;
         if target.can_initialize() || !target.database_exists()? {
             return Err(materialized::mismatch());
         }
-        let store = materialized::open(
-            &target.path.join("stage.db"),
-            &self.key,
-            &self.ticket,
-            &self.device,
-            true,
-        )?;
+        let path = target.path.join("stage.db");
+        let store = materialized::open(&path, &self.key, &self.ticket, &self.device, true)?;
         materialized::verify_stage(&store, source)?;
-        materialized::inspect_ready(&store, limits, &AtomicBool::new(false))
+        if writable {
+            drop(store);
+            return use_store(materialized::open(
+                &path,
+                &self.key,
+                &self.ticket,
+                &self.device,
+                false,
+            )?);
+        }
+        use_store(store)
     }
 
     pub(crate) fn prepare_bound(
@@ -192,9 +210,24 @@ impl Candidate {
         parent: &Path,
         limits: Limits,
         cancel: &AtomicBool,
+        observe: impl FnMut(Point) -> Result<()>,
+    ) -> Result<RestoredContents> {
+        self.prepare_restored_bound(input, input.task.ticket(), parent, limits, cancel, observe)
+    }
+
+    pub(crate) fn prepare_restored_bound(
+        &mut self,
+        input: &StageInput<'_>,
+        source: &Ticket,
+        parent: &Path,
+        limits: Limits,
+        cancel: &AtomicBool,
         mut observe: impl FnMut(Point) -> Result<()>,
     ) -> Result<RestoredContents> {
-        self.check_stage(input.task.ticket())?;
+        self.check_stage(source)?;
+        if !source.same_archive(input.task.ticket()) {
+            return Err(materialized::mismatch());
+        }
         input.task.inspect_restored_locked(
             input.parent,
             input.archive,
@@ -209,7 +242,7 @@ impl Candidate {
                     &self.key,
                     &self.ticket,
                     &self.device,
-                    input.task.ticket(),
+                    source,
                     target.can_initialize(),
                 )?;
                 target.mark_initialized()?;

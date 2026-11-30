@@ -1,6 +1,6 @@
 //! Android 内部归档交接。暂存中只出现密文，回读材料由下载提供方重新打开后写入。
 use super::Reply;
-use crate::archive_container::{self, CANDIDATE_LIMITS};
+use crate::archive_container::{self, CANDIDATE_LIMITS, SealedArchive, restored::RestoredContents};
 use crate::bootstrap_files::{self, io_error};
 use crate::logical_snapshot;
 use crate::restore_stage::{Task, Ticket};
@@ -64,6 +64,26 @@ pub(super) fn prepare(
     )?;
     drop(store);
     let sealed = archive_container::seal(&snapshot, password, CANDIDATE_LIMITS, &cancel)?;
+    write_sealed(&path, sealed)
+}
+
+pub(super) fn prepare_restored(
+    snapshot: RestoredContents,
+    directory: &Path,
+    stage: &str,
+    password: &[u8],
+) -> Result<[u8; 32]> {
+    let path = stage_path(directory, stage)?.join("sealed");
+    let sealed = archive_container::restored::seal(
+        snapshot,
+        password,
+        CANDIDATE_LIMITS,
+        &AtomicBool::new(false),
+    )?;
+    write_sealed(&path, sealed)
+}
+
+fn write_sealed(path: &Path, sealed: SealedArchive) -> Result<[u8; 32]> {
     let mut file = File::create_new(path).map_err(io_error)?;
     file.write_all(sealed.as_bytes()).map_err(io_error)?;
     Ok(Sha256::digest(sealed.as_bytes()).into())
@@ -83,26 +103,67 @@ pub(super) fn verify(
             "下载目录回读的文件与本次归档不一致",
         ));
     }
-    archive_container::open(&actual, password, CANDIDATE_LIMITS, &AtomicBool::new(false))?;
+    archive_container::restored::open(
+        &actual,
+        password,
+        CANDIDATE_LIMITS,
+        &AtomicBool::new(false),
+    )?;
     Ok(())
 }
 
 pub(super) fn restored_report(contents: &logical_snapshot::Contents, ticket: &Ticket) -> Value {
     let facts = &contents.facts;
-    let verification = &contents.verification;
+    report(
+        &facts.accounts,
+        facts.categories.len(),
+        facts.revisions.len(),
+        facts.sequence,
+        facts.intent_history.len(),
+        &contents.verification,
+        ticket,
+    )
+}
+
+pub(super) fn roundtrip_report(contents: &RestoredContents, ticket: &Ticket) -> Value {
+    let facts = &contents.facts;
+    report(
+        &facts.ledger.accounts,
+        facts.ledger.categories.len(),
+        facts.ledger.revisions.len(),
+        facts.history.last().map_or(0, |last| last.view().sequence),
+        facts
+            .history
+            .iter()
+            .map(|segment| segment.view().intents.len())
+            .sum(),
+        &contents.verification,
+        ticket,
+    )
+}
+
+fn report(
+    accounts: &[logical_snapshot::Reference],
+    categories: usize,
+    revisions: usize,
+    sequence: i64,
+    intents: usize,
+    verification: &crate::store::Snapshot,
+    ticket: &Ticket,
+) -> Value {
     // 名称已按逻辑快照契约限制在 256 字节以内，只返回适合桥接回执的核对样本。
-    let balances: Vec<_> = facts.accounts.iter().take(8).map(|account| {
+    let balances: Vec<_> = accounts.iter().take(8).map(|account| {
         json!({"name":account.name, "minor":verification.projection.balances_minor[&account.id]})
     }).collect();
     json!({
         "balances":balances,
         "ticket":ticket,
-        "sequence":facts.sequence,
-        "accounts":facts.accounts.len(),
-        "categories":facts.categories.len(),
+        "sequence":sequence,
+        "accounts":accounts.len(),
+        "categories":categories,
         "activeEvents":verification.active_event_ids.len(),
-        "revisions":facts.revisions.len(),
-        "intents":facts.intent_history.len(),
+        "revisions":revisions,
+        "intents":intents,
         "deleted":verification.deleted_event_ids.len(),
         "candidates":verification.unresolved_candidate_revision_ids.len(),
         "netAssetsMinor":verification.projection.net_assets_minor,
@@ -135,24 +196,25 @@ pub(super) fn prepare_restore(directory: &Path, stage: &str, password: &[u8]) ->
     }
     let input = restore_input(&parent)?;
     let task = Task::new(&input)?;
-    let verified = match task.prepare(
-        &parent,
-        &input,
-        password,
-        CANDIDATE_LIMITS,
-        &AtomicBool::new(false),
-    ) {
+    let cancel = AtomicBool::new(false);
+    let prepared = if task.ticket().is_restored() {
+        task.prepare_restored(&parent, &input, password, CANDIDATE_LIMITS, &cancel, |_| {
+            Ok(())
+        })
+        .map(|verified| roundtrip_report(&verified, task.ticket()))
+    } else {
+        task.prepare(&parent, &input, password, CANDIDATE_LIMITS, &cancel)
+            .map(|verified| restored_report(verified.contents(), verified.ticket()))
+    };
+    let report = match prepared {
         Ok(verified) => verified,
         Err(error) => {
-            task.abandon(&parent)?;
+            discard_stage(&task, &parent)?;
             return Err(error);
         }
     };
     let (_, key) = task.into_parts();
-    Ok(Reply::secret(
-        restored_report(verified.contents(), verified.ticket()),
-        key.into_secret().as_ref(),
-    ))
+    Ok(Reply::secret(report, key.into_secret().as_ref()))
 }
 
 pub(super) fn inspect_restore(
@@ -166,17 +228,33 @@ pub(super) fn inspect_restore(
         .ok_or_else(|| CoreError::new("invalid_argument", "恢复核对材料不完整"))?;
     let parent = stage_path(directory, stage)?;
     let task = Task::resume(ticket, DbKey::from_secret(key)?)?;
-    let verified = task.inspect(
-        &parent,
-        &restore_input(&parent)?,
-        password,
-        CANDIDATE_LIMITS,
-        &AtomicBool::new(false),
-    )?;
-    Ok(Reply::public(restored_report(
-        verified.contents(),
-        verified.ticket(),
-    )))
+    Ok(Reply::public(review_stage(&task, &parent, password)?))
+}
+
+pub(super) fn review_stage(task: &Task, parent: &Path, password: &[u8]) -> Result<Value> {
+    let input = restore_input(parent)?;
+    let cancel = AtomicBool::new(false);
+    if task.ticket().is_restored() {
+        task.inspect_restored_locked(
+            parent,
+            &input,
+            password,
+            CANDIDATE_LIMITS,
+            &cancel,
+            |verified, _| Ok(roundtrip_report(&verified, task.ticket())),
+        )
+    } else {
+        let verified = task.inspect(parent, &input, password, CANDIDATE_LIMITS, &cancel)?;
+        Ok(restored_report(verified.contents(), verified.ticket()))
+    }
+}
+
+fn discard_stage(task: &Task, parent: &Path) -> Result<()> {
+    if task.ticket().is_restored() {
+        task.abandon_restored(parent)
+    } else {
+        task.abandon(parent)
+    }
 }
 
 pub(super) fn discard_restore(
@@ -186,6 +264,6 @@ pub(super) fn discard_restore(
     key: &[u8],
 ) -> Result<Reply> {
     let parent = stage_path(directory, stage)?;
-    Task::resume(ticket, DbKey::from_secret(key)?)?.abandon(&parent)?;
+    discard_stage(&Task::resume(ticket, DbKey::from_secret(key)?)?, &parent)?;
     Ok(Reply::public(json!({"discarded":true})))
 }

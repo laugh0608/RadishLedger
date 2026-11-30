@@ -13,13 +13,38 @@ pub(crate) fn capture(
     months: &[String],
     limits: ArchiveLimits,
     cancel: &AtomicBool,
+    observe: impl FnMut(CapturePoint) -> Result<()>,
+) -> Result<RestoredContents> {
+    let tx = store.connection.unchecked_transaction().map_err(db_error)?;
+    let contents = read_capture(&tx, months, limits, cancel, observe)?;
+    tx.commit().map_err(db_error)?;
+    Ok(contents)
+}
+
+pub(crate) fn check_local_save(tx: &Transaction<'_>) -> Result<()> {
+    if has_history_digest(version(tx)?) {
+        read_capture(
+            tx,
+            &[],
+            crate::archive_container::CANDIDATE_LIMITS,
+            &AtomicBool::new(false),
+            |_| Ok(()),
+        )?;
+    }
+    Ok(())
+}
+
+fn read_capture(
+    connection: &Connection,
+    months: &[String],
+    limits: ArchiveLimits,
+    cancel: &AtomicBool,
     mut observe: impl FnMut(CapturePoint) -> Result<()>,
 ) -> Result<RestoredContents> {
     cancelled(cancel)?;
     limits.validate()?;
     validate_months(months, cancel)?;
-    let tx = store.connection.unchecked_transaction().map_err(db_error)?;
-    let layout = version(&tx)?;
+    let layout = version(connection)?;
     if !has_history_digest(layout) {
         return Err(CoreError::new(
             "unsupported_snapshot_schema",
@@ -28,7 +53,7 @@ pub(crate) fn capture(
     }
     let mut budget = materialization_budget(limits, cancel);
     let metadata = collect(
-        &tx,
+        connection,
         "SELECT id,sequence FROM metadata ORDER BY id",
         &mut budget,
         |row, budget| Ok((number(row, 0, budget)?, number(row, 1, budget)?)),
@@ -37,12 +62,12 @@ pub(crate) fn capture(
         return Err(mismatch());
     };
     observe(CapturePoint::Established)?;
-    check_capture_columns(&tx, cancel)?;
-    let mut segments = read_segments(&tx, layout, limits, &mut budget)?.segments;
+    check_capture_columns(connection, cancel)?;
+    let mut segments = read_segments(connection, layout, limits, &mut budget)?.segments;
     charge_segments(&segments, &mut budget)?;
-    let ledger = read_ledger(&tx, &mut budget)?;
-    let local = intents(&tx, &mut budget)?;
-    check_segment_indexes(&tx, &segments, &local, &mut budget)?;
+    let ledger = read_ledger(connection, &mut budget)?;
+    let local = intents(connection, &mut budget)?;
+    check_segment_indexes(connection, &segments, &local, &mut budget)?;
 
     // 参考资料的变化已体现在当前事实中。重复恢复时不累计无写入的尾段。
     if matches!(segments.last(), Some(Segment::Restored { sequence: 0, intent_history }) if intent_history.is_empty())
@@ -64,7 +89,6 @@ pub(crate) fn capture(
         })?;
     observe(CapturePoint::BeforeFinish)?;
     cancelled(cancel)?;
-    tx.commit().map_err(db_error)?;
     Ok(contents)
 }
 
