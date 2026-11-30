@@ -231,11 +231,11 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
         'limit': limit,
       });
       if (!_current(epoch) || bytes == null || bytes.length > limit) {
-        bytes?.fillRange(0, bytes.length, 0);
         _requireCurrent(epoch);
         throw const BootstrapFailure('invalid_response');
       }
-      _file = bytes;
+      // 平台通道可能返回只读视图。页面只清理自己持有的可写副本。
+      _file = Uint8List.fromList(bytes);
       token = null;
     } finally {
       _picking = false;

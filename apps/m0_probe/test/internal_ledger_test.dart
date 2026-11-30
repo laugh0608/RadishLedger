@@ -142,15 +142,21 @@ void main() {
       expect(call.method, 'chooseCsv');
       return chooses++ == 0 ? null : picked.future;
     });
-    binary.setMockMethodCallHandler(csvInput, (call) async {
+    binary.setMockMessageHandler(csvInput.name, (message) async {
+      final call = csvInput.codec.decodeMethodCall(message!);
       expect(call.method, 'read');
       expect(call.arguments, {'token': 'owned-fixture', 'limit': 1024 * 1024});
       reads++;
-      return source;
+      final reply = csvInput.codec
+          .encodeSuccessEnvelope(source)
+          .asUnmodifiableView();
+      final view = csvInput.codec.decodeEnvelope(reply) as Uint8List;
+      expect(() => view[0] = 0, throwsUnsupportedError);
+      return reply;
     });
     addTearDown(() {
       binary.setMockMethodCallHandler(archivePicker, null);
-      binary.setMockMethodCallHandler(csvInput, null);
+      binary.setMockMessageHandler(csvInput.name, null);
     });
 
     Future<void> waitText(String text) =>
