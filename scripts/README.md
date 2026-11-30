@@ -198,3 +198,5 @@ Android 的 `lib/main.dart` 使用 `--dart-define=RADISH_INTERNAL_LEDGER=true` �
 候选准备和重开可在仓库根用 `CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core --test bootstrap_process restore_candidate_reopens_a11_under_the_same_identity_across_processes --jobs 4` 复验。独立进程经 stdin 使用合成平台钥，从真实 A11 归档重建候选，核对同身份续作、错误钥、缺库保全和空新队列。在 `apps/m0_probe` 执行 `flutter test --no-pub test/restore_archive_test.dart`，经真实薄桥接及平台替身核对认证取消、阻断、重试、页面重开和后台晚结果。实际 Android Keystore 认证与强停新 PID 使用另行确认的 release 目标。[候选验收](../docs/validation/portability-cases.md#513-android-候选账簿准备与重开)
 
 同一 Rust 进程用例还覆盖已选账簿的旧操作拒绝、保存前后 SIGKILL、同交易重开、`0.2` 回读认证及空目标恢复。Flutter 用例从正常活动入口核对设备保护替身分别授权保存、查询和再次归档。实际下载与系统认证使用另行确认的 release 目标。[已选账簿验收](../docs/validation/portability-cases.md#515-android-已选账簿写入与再次归档)
+
+同一 Rust 进程用例也覆盖已选账簿的只读 CSV 预览、选择 ID 与序号过期拒绝。普通账簿的 A01 选择、映射及后台清理可在 `apps/m0_probe` 运行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name 'CSV 从活动账簿映射 A01'` 复验。宿主调用实际薄桥接，文件选择器使用替身。实际系统选择器和平台只读缓冲的前后台证据见 [Android CSV 验收](../docs/validation/portability-cases.md#516-android-csv-只读导入预览)。
