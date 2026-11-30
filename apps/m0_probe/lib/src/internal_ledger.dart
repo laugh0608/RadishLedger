@@ -225,6 +225,27 @@ class InternalLedger {
     expected,
   );
 
+  Future<BootstrapResult> previewCsv(
+    LedgerIdentity expected,
+    LedgerUnlock unlock,
+    Map<String, Object?> preview,
+    Uint8List input,
+  ) => _authenticated(
+    {'kind': 'previewCsv', 'unlock': unlock.name, 'preview': preview},
+    input,
+    expected,
+  );
+
+  Future<BootstrapResult> csvReferences(
+    LedgerIdentity expected,
+    LedgerUnlock unlock,
+    Uint8List input,
+  ) => _authenticated(
+    {'kind': 'csvReferences', 'unlock': unlock.name},
+    input,
+    expected,
+  );
+
   Future<BootstrapResult> _authenticated(
     Map<String, Object?> action,
     Uint8List input,

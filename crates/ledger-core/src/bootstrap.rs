@@ -2,6 +2,7 @@
 pub use crate::bootstrap_files::{FaultFile, FaultStage, FileFault};
 use crate::bootstrap_files::{Files, identity, io_error};
 use crate::crypto::{self, Envelope, Profile, Secret};
+use crate::csv_import::{self, mobile as csv};
 pub use crate::store::local_ledger::LedgerCommand;
 use crate::store::{DbKey, Store, local_ledger::BookView};
 use crate::{CoreError, Result, random_id};
@@ -21,6 +22,7 @@ mod restore_selection;
 mod selected_ledger;
 
 const SAVE_ATTEMPT: &str = "save-attempt.json";
+pub const MAX_INPUT_BYTES: usize = csv_import::MAX_INPUT_BYTES + csv::MAX_CHOICES_BYTES + 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,6 +112,18 @@ pub enum Action {
         unlock: Unlock,
         month: String,
         sequence: i64,
+    },
+    CsvInputLimits,
+    InspectCsvInput {
+        has_header: bool,
+        fields: Option<Vec<csv_import::Field>>,
+    },
+    CsvReferences {
+        unlock: Unlock,
+    },
+    PreviewCsv {
+        unlock: Unlock,
+        preview: csv::Request,
     },
     PrepareArchive {
         unlock: Unlock,
@@ -618,11 +632,28 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
     if request.abi != 1 {
         return Err(CoreError::new("abi_mismatch", "bootstrap 实验 ABI 不兼容"));
     }
-    if input.len() > 1104 {
-        return Err(CoreError::new("invalid_argument", "秘密输入超过允许长度"));
+    let limit = match request.action {
+        Action::InspectCsvInput { .. } => csv_import::MAX_INPUT_BYTES,
+        Action::PreviewCsv { .. }
+        | Action::SelectedLedger {
+            operation: selected_ledger::Operation::PreviewCsv { .. },
+            ..
+        } => MAX_INPUT_BYTES,
+        _ => 1104,
+    };
+    if input.len() > limit {
+        return Err(CoreError::new("invalid_argument", "输入超过该操作允许长度"));
     }
     identity(&request.run)?;
     match &request.action {
+        Action::CsvInputLimits => {
+            return Ok(Reply::public(
+                json!({"maxBytes":csv_import::MAX_INPUT_BYTES}),
+            ));
+        }
+        Action::InspectCsvInput { has_header, fields } => {
+            return csv::shape(input, *has_header, fields.as_deref()).map(Reply::public);
+        }
         Action::RestoreInputLimits => {
             return Ok(Reply::public(json!({
                 "maxBytes": crate::archive_container::MAX_SEALED_BYTES,
@@ -785,7 +816,9 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         Action::PrepareArchive { unlock, .. }
         | Action::SaveLocal { unlock, .. }
         | Action::ReadEntries { unlock, .. }
-        | Action::ReadMonth { unlock, .. } => {
+        | Action::ReadMonth { unlock, .. }
+        | Action::CsvReferences { unlock }
+        | Action::PreviewCsv { unlock, .. } => {
             if request.expected_identity.is_none() || matches!(unlock, Unlock::System) {
                 return Err(CoreError::new(
                     "invalid_action",
@@ -825,6 +858,14 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
             json!({"vault":b.vault,"device":b.device,"ready":true,"digest":digest}),
         ));
     }
+    if let Action::PreviewCsv { preview, .. } = &request.action {
+        let input = preview.split(input)?;
+        let root = b.root(&files, unlock, input.credential)?;
+        let store = b.open_local_query(&files, &root)?;
+        return Ok(Reply::public(json!({
+            "vault":b.vault,"device":b.device,"ready":true,"csvPreview":csv::preview(&store, input)?
+        })));
+    }
     let root = b.root(&files, unlock, input)?;
     match request.action {
         Action::ReadEntries {
@@ -844,6 +885,12 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
             return Ok(Reply::public(
                 json!({"vault":b.vault,"device":b.device,"ready":true,"monthSummary":summary}),
             ));
+        }
+        Action::CsvReferences { .. } => {
+            let store = b.open_local_query(&files, &root)?;
+            return Ok(Reply::public(json!({
+                "vault":b.vault,"device":b.device,"ready":true,"references":store.csv_references()?
+            })));
         }
         Action::SaveLocal { command, .. } => {
             return b.save_local(&files, &root, command, request.pause_at);

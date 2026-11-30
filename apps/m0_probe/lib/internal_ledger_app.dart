@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import 'src/bootstrap.dart';
+import 'src/csv_preview_page.dart';
 import 'src/internal_ledger.dart';
 import 'src/local_book.dart';
 import 'src/monthly_summary.dart';
@@ -408,6 +409,7 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                     );
                     return summary;
                   },
+                  openCsvPreview: () => _openCsvPreview(ledger, location!),
                   export: (name, password) async {
                     String? actual;
                     await _submit(
@@ -463,6 +465,19 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+
+  Future<void> _openCsvPreview(
+    InternalLedger ledger,
+    InternalLedgerLocation location,
+  ) async {
+    _lock();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => CsvPreviewPage(ledger: ledger, location: location),
+      ),
+    );
+    if (mounted) await _load();
   }
 
   Future<void> _openRecovery(

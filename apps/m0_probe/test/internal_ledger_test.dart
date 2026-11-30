@@ -1,13 +1,17 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodCall;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:radishledger_probe/internal_ledger_app.dart';
 import 'package:radishledger_probe/src/bootstrap.dart';
+import 'package:radishledger_probe/src/csv_preview_page.dart';
 import 'package:radishledger_probe/src/internal_ledger.dart';
 import 'package:radishledger_probe/src/monthly_summary.dart';
+import 'package:radishledger_probe/src/restore_archive.dart' show archivePicker;
 
 const _password = 'synthetic-internal-ledger-password';
 
@@ -53,6 +57,234 @@ Future<void> _until(WidgetTester tester, bool Function() condition) async {
 }
 
 void main() {
+  testWidgets('CSV 从活动账簿映射 A01 并只读展示错误和来源提示', (tester) async {
+    final root = Directory.systemTemp.createTempSync('radish_csv_preview_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    tester.view.physicalSize = const Size(600, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final platform = UnavailableSystem(root);
+    final ledger = await InternalLedger.open(platform);
+    String id(int value) => value.toRadixString(16).padLeft(32, '0');
+
+    final location = (await tester.runAsync(() async {
+      final created = await ledger.create(_bytes(_password));
+      final identity = InternalLedger.identity(created.report);
+      await _report(ledger.confirm(identity, created.secret));
+      created.clear();
+      for (final (n, kind, name, balance) in [
+        (1, 'cash', '现金', '100.00'),
+        (2, 'bank', '银行', '1000.00'),
+        (3, 'credit_card', '信用卡', '0.00'),
+      ]) {
+        await _report(
+          ledger.save(identity, LedgerUnlock.password, _bytes(_password), {
+            'kind': 'account',
+            'id': id(n),
+            'accountKind': kind,
+            'name': name,
+            'amountYuan': balance,
+            'businessDate': '2026-01-01',
+            'identity': {
+              'operationId': id(n + 20),
+              'eventId': id(n + 30),
+              'revisionId': id(n + 40),
+            },
+          }),
+        );
+      }
+      for (final (n, kind, name) in [
+        (4, 'income', '工资'),
+        (5, 'expense', '餐饮'),
+        (6, 'expense', '购物'),
+      ]) {
+        await _report(
+          ledger.save(identity, LedgerUnlock.password, _bytes(_password), {
+            'kind': 'category',
+            'id': id(n),
+            'categoryKind': kind,
+            'name': name,
+          }),
+        );
+      }
+      return ledger.locate();
+    }))!;
+    Future<Map<String, dynamic>> readLedger() => _report(
+      ledger.unlock(location, LedgerUnlock.password, _bytes(_password)),
+    );
+    final before = (await tester.runAsync(readLedger))!;
+
+    final fixture =
+        jsonDecode(
+              File(
+                '../../docs/validation/csv-preview-cases.json',
+              ).readAsStringSync(),
+            )
+            as Map;
+    final note = 'x' * 950;
+    final source = _bytes(
+      '\ufeff${fixture['a01Input']}'
+      '支出,30.00,2026-01-07,CNY,现金,餐饮,,,repeat,$note\n'
+      '支出,30.00,2026-01-07,CNY,现金,餐饮,,,repeat,$note\n'
+      '支出,30.00,2026-01-07,CNY,现金,餐饮,,,conflict,\n'
+      '支出,30.01,2026-01-07,CNY,现金,餐饮,,,conflict,\n'
+      '收入,1.001,2026-01-01,CNY,银行,工资,,,precision,\n',
+    );
+    expect(source.length, greaterThan(1104));
+    var chooses = 0;
+    var reads = 0;
+    final picked = Completer<String?>();
+    final binary =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    binary.setMockMethodCallHandler(archivePicker, (MethodCall call) async {
+      expect(call.method, 'chooseCsv');
+      return chooses++ == 0 ? null : picked.future;
+    });
+    binary.setMockMethodCallHandler(csvInput, (call) async {
+      expect(call.method, 'read');
+      expect(call.arguments, {'token': 'owned-fixture', 'limit': 1024 * 1024});
+      reads++;
+      return source;
+    });
+    addTearDown(() {
+      binary.setMockMethodCallHandler(archivePicker, null);
+      binary.setMockMethodCallHandler(csvInput, null);
+    });
+
+    Future<void> waitText(String text) =>
+        _until(tester, () => find.text(text).evaluate().isNotEmpty);
+    Future<void> tap(String text) async {
+      final target = find.text(text);
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pump();
+    }
+
+    Future<void> choose(String label, String value) async {
+      final control = find.byKey(ValueKey(label));
+      await tester.ensureVisible(control);
+      await tester.tap(control);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(value).last);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> unlock(String action) async {
+      await tester.enterText(find.byType(TextField), _password);
+      await tester.pump();
+      await tap(action);
+    }
+
+    void background() {
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+    }
+
+    void foreground() {
+      for (final state in [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+    }
+
+    await tester.pumpWidget(InternalLedgerApp(platform: platform));
+    await waitText('解锁本地账簿');
+    await unlock('打开账簿');
+    await waitText('预览 CSV 导入');
+    await tap('预览 CSV 导入');
+    await tester.pumpAndSettle();
+    await tap('选择 CSV 文件');
+    await _until(
+      tester,
+      () =>
+          chooses == 1 &&
+          find.byType(LinearProgressIndicator).evaluate().isEmpty,
+    );
+    expect(reads, 0);
+    expect(find.text('读取表列'), findsNothing);
+    await tap('选择 CSV 文件');
+    await _until(tester, () => chooses == 2);
+    background();
+    picked.complete('owned-fixture');
+    await tester.pump();
+    expect(reads, 0);
+    foreground();
+    await waitText('读取表列');
+    expect(reads, 1);
+    await tap('读取表列');
+    await waitText('已识别 UTF-8 BOM。');
+    final labels = ['类型', '金额', '日期', '币种', '账户', '类别', '转出', '转入', '来源', '备注'];
+    final roles = [
+      '交易类型',
+      '金额',
+      '业务日期',
+      '币种',
+      '资金账户',
+      '分类',
+      '转出账户',
+      '转入账户',
+      '来源 ID',
+      '备注',
+    ];
+    for (var i = 0; i < labels.length; i++) {
+      await choose('第 ${i + 1} 列 · ${labels[i]}', roles[i]);
+    }
+    await tap('核对来源值');
+    await waitText('核对已有账户和分类');
+    await unlock('核对已有账户和分类');
+    await waitText('生成只读预览');
+    for (final (label, value) in [
+      ('交易类型 · 收入', '收入'),
+      ('交易类型 · 支出', '支出'),
+      ('交易类型 · 转账', '转账或还款'),
+      ('交易类型 · 还款', '转账或还款'),
+      ('交易类型 · 退款', '独立退款'),
+      ('账户 · 现金', '现金'),
+      ('账户 · 银行', '银行'),
+      ('账户 · 信用卡', '信用卡'),
+      ('分类 · 工资', '工资'),
+      ('分类 · 餐饮', '餐饮'),
+      ('分类 · 购物', '购物'),
+    ]) {
+      await choose(label, value);
+    }
+    await unlock('生成只读预览');
+    await waitText('共 11 条，3 条有错误。预览未写入账簿。');
+    expect(find.text('2026-01-05 · 收入 · ¥2000.00'), findsOneWidget);
+    expect(find.text('银行 → 现金'), findsOneWidget);
+    expect(find.text('文件内重复，首条是第 7 条'), findsNWidgets(2));
+    expect(find.text('文件内来源 ID 冲突'), findsNWidgets(2));
+    expect(find.text('人民币金额最多两位小数'), findsOneWidget);
+
+    tester.view.physicalSize = const Size(320, 568);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(find.text('共 11 条，3 条有错误。预览未写入账簿。'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    background();
+    await tester.pump();
+    expect(find.text('2026-01-05 · 收入 · ¥2000.00'), findsNothing);
+    expect(find.text('已清除本次预览。'), findsOneWidget);
+    foreground();
+    await tester.pageBack();
+    await waitText('解锁本地账簿');
+    final after = (await tester.runAsync(readLedger))!;
+    expect(after['contentDigest'], before['contentDigest']);
+    expect(after['audit'], before['audit']);
+  });
+
   test('thin FFI binds mutations and reopens committed A11 facts', () async {
     final root = await Directory.systemTemp.createTemp('radish_internal_');
     addTearDown(() => root.delete(recursive: true));

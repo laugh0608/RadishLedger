@@ -167,7 +167,7 @@ fn references(connection: &Connection, sql: &str) -> Result<Vec<Reference>> {
     Ok(rows)
 }
 
-fn read_book(connection: &Connection) -> Result<BookView> {
+fn read_references(connection: &Connection) -> Result<(Vec<Reference>, Vec<Reference>)> {
     let accounts = references(
         connection,
         "SELECT id,kind,name,archived FROM accounts ORDER BY name,id LIMIT 257",
@@ -176,6 +176,18 @@ fn read_book(connection: &Connection) -> Result<BookView> {
         connection,
         "SELECT id,kind,name,archived FROM categories ORDER BY name,id LIMIT 257",
     )?;
+    Ok((accounts, categories))
+}
+
+#[derive(Serialize)]
+pub(crate) struct CsvReferences {
+    sequence: i64,
+    accounts: Vec<Reference>,
+    categories: Vec<Reference>,
+}
+
+fn read_book(connection: &Connection) -> Result<BookView> {
+    let (accounts, categories) = read_references(connection)?;
     let balances_minor = read_snapshot(connection, &[])?.projection.balances_minor;
     let page = read_entries(connection, 0, None)?;
     Ok(BookView {
@@ -323,6 +335,20 @@ fn existing_reference(
 }
 
 impl Store {
+    pub(crate) fn csv_references(&self) -> Result<CsvReferences> {
+        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
+        let sequence = super::read_sequence(&tx)?;
+        let (mut accounts, mut categories) = read_references(&tx)?;
+        accounts.retain(|row| !row.archived);
+        categories.retain(|row| !row.archived);
+        tx.commit().map_err(db_error)?;
+        Ok(CsvReferences {
+            sequence,
+            accounts,
+            categories,
+        })
+    }
+
     pub(crate) fn local_book(&self) -> Result<BookView> {
         let tx = self.connection.unchecked_transaction().map_err(db_error)?;
         let book = read_book(&tx)?;

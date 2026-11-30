@@ -157,7 +157,10 @@ external int _bootstrap(
 (String, Uint8List) runThinBootstrap(String request, Uint8List secret) {
   _checkAbi();
   final bytes = utf8.encode(request);
-  if (bytes.isEmpty || bytes.length > 4096 || secret.length > 1104) {
+  // Rust 按已解析的动作执行各输入上限。这里只阻止过大的本机分配。
+  if (bytes.isEmpty ||
+      bytes.length > 4096 ||
+      secret.length > (1024 + 32 + 1) * 1024) {
     throw const FormatException('bootstrap 请求长度无效');
   }
   final metadata = calloc<Uint8>(bytes.length);

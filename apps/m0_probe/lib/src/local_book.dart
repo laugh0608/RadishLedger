@@ -157,9 +157,11 @@ class LocalBookPanel extends StatefulWidget {
     required this.readPage,
     required this.readMonth,
     required this.export,
+    required this.openCsvPreview,
   });
 
   final SaveArchive export;
+  final VoidCallback openCsvPreview;
   final LocalBook book;
   final LedgerUnlock unlock;
   final TextEditingController credential;
@@ -544,6 +546,10 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
     OutlinedButton(
       onPressed: widget.busy ? null : () => _archive(true),
       child: const Text('新建加密归档'),
+    ),
+    OutlinedButton(
+      onPressed: widget.busy ? null : widget.openCsvPreview,
+      child: const Text('预览 CSV 导入'),
     ),
     Text('账户余额', style: Theme.of(context).textTheme.titleMedium),
     if (book._accounts.isEmpty) const Text('请先建立账户并确认期初金额。'),

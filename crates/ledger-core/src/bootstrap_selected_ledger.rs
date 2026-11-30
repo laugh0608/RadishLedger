@@ -5,6 +5,7 @@ use crate::Result;
 use crate::archive_container::CANDIDATE_LIMITS;
 use crate::bootstrap_files as files;
 use crate::crypto::{self, Envelope, Secret};
+use crate::csv_import::mobile as csv;
 use crate::store::{Store, local_ledger::BookView, snapshot_store::materialized};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,6 +17,8 @@ use std::sync::atomic::AtomicBool;
 pub enum Operation {
     ReadEntries { index: u32, sequence: i64 },
     ReadMonth { month: String, sequence: i64 },
+    CsvReferences,
+    PreviewCsv { preview: csv::Request },
     SaveLocal { command: LedgerCommand },
     PrepareArchive { stage: String, archive_bytes: usize },
 }
@@ -141,6 +144,16 @@ pub(super) fn run(
         let digest = archive::prepare_restored(captured, directory, &stage, password)?;
         return Ok(report(json!({"ready":true,"digest":digest})));
     }
+    if let Operation::PreviewCsv { preview } = &operation {
+        let input = preview.split(input)?;
+        return restore_selection::with_selected(directory, candidate, selection, |registration| {
+            registration.with_store(directory, input.credential, false, |store| {
+                Ok(report(
+                    json!({"ready":true,"csvPreview":csv::preview(&store, input)?}),
+                ))
+            })
+        });
+    }
     let writable = matches!(operation, Operation::SaveLocal { .. });
     restore_selection::with_selected(directory, candidate, selection, |registration| {
         registration.with_store(directory, input, writable, |mut store| {
@@ -150,6 +163,9 @@ pub(super) fn run(
                 }
                 Operation::ReadMonth { month, sequence } => {
                     json!({"ready":true,"monthSummary":store.month_summary(month, sequence)?})
+                }
+                Operation::CsvReferences => {
+                    json!({"ready":true,"references":store.csv_references()?})
                 }
                 Operation::SaveLocal { command } => {
                     let receipt = Receipt::new(directory, candidate, selection, input)?;
@@ -165,8 +181,8 @@ pub(super) fn run(
                     book_report(&mut content, book, Some(true));
                     content
                 }
-                Operation::PrepareArchive { .. } => {
-                    unreachable!("archive capture releases selection before encoding")
+                Operation::PrepareArchive { .. } | Operation::PreviewCsv { .. } => {
+                    unreachable!("archive and CSV input was already handled")
                 }
             };
             Ok(report(content))

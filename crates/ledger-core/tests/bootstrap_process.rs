@@ -407,6 +407,38 @@ fn restore_candidate_reopens_a11_under_the_same_identity_across_processes() {
         .iter()
         .find(|row| row["kind"] == "expense")
         .unwrap();
+    let references = ok(active(
+        selected(json!({"kind":"csvReferences"})),
+        &platform_key,
+    ))
+    .0;
+    assert_eq!(references["references"]["sequence"], 0);
+    let csv =
+        b"type,amount,date,currency,account,category\nexpense,0.37,2026-11-29,CNY,cash,dining\n";
+    let choices = serde_json::to_vec(&json!({"hasHeader":true,
+        "fields":["kind","amount","date","currency","account","category"],
+        "kinds":["expense"],"accounts":[account["id"]],"categories":[category["id"]]}))
+    .unwrap();
+    let csv_input = Zeroizing::new([&platform_key[..], csv.as_slice(), &choices].concat());
+    let preview_csv = |sequence| {
+        selected(json!({"kind":"previewCsv","preview":{
+            "sequence":sequence,"credential_bytes":platform_key.len(),"file_bytes":csv.len()
+        }}))
+    };
+    let csv_review = ok(active(preview_csv(0), &csv_input)).0;
+    assert_eq!(csv_review["selection"], pending["selection"]);
+    assert_eq!(
+        csv_review["csvPreview"]["rows"][0]["event"]["amountMinor"],
+        "37"
+    );
+    assert_eq!(csv_review["csvPreview"]["rows"][0]["errors"], json!([]));
+    let mut stale_csv = preview_csv(0);
+    stale_csv["selection"] = json!("00000000000000000000000000000204");
+    assert_eq!(
+        active(stale_csv, &csv_input).0["error"]["code"],
+        "selection_stale"
+    );
+    assert_eq!(ok(active(open.clone(), &platform_key)).0, verified);
     let event = "00000000000000000000000000000202";
     let expense = json!({"kind":"saveLocal","command":{"kind":"entry", "direction":"expense",
         "amountYuan":"0.37","businessDate":"2026-11-29","accountId":account["id"],"categoryId":category["id"],
@@ -442,6 +474,10 @@ fn restore_candidate_reopens_a11_under_the_same_identity_across_processes() {
     assert_eq!(rolled_back["activeQueueCount"], 0);
     kill_save("selectedSaveCommitted");
     let committed = ok(active(open, &platform_key)).0;
+    assert_eq!(
+        active(preview_csv(0), &csv_input).0["error"]["code"],
+        "stale_csv_preview"
+    );
     for (field, value) in [
         ("lastSaveCommitted", json!(true)),
         ("netAssetsMinor", json!("17963")),
