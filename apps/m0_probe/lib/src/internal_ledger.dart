@@ -4,7 +4,14 @@ import 'bootstrap.dart';
 import 'bootstrap_selection.dart';
 import 'probe.dart';
 
-enum InternalLedgerState { empty, initializing, registered }
+enum InternalLedgerState {
+  empty,
+  initializing,
+  registered,
+  pendingOriginalSwitch,
+  pendingCandidateSwitch,
+  selectedRestore,
+}
 
 enum LedgerUnlock { password, recovery }
 
@@ -12,7 +19,28 @@ typedef LedgerIdentity = (String, String);
 typedef InternalLedgerLocation = ({
   InternalLedgerState state,
   LedgerIdentity? identity,
+  ActiveRestoreSelection? selection,
 });
+
+class ActiveRestoreSelection {
+  ActiveRestoreSelection(Map<String, dynamic> report)
+    : id = _identity(report['selection']),
+      candidate = _identity(report['candidate']),
+      generation = _identity(report['generation']),
+      originalPresent = report['originalPresent'] is bool
+          ? report['originalPresent'] as bool
+          : throw const BootstrapFailure('invalid_response');
+
+  static String _identity(Object? value) =>
+      BootstrapSelection.validIdentity(value)
+      ? value as String
+      : throw const BootstrapFailure('invalid_response');
+
+  final String id;
+  final String candidate;
+  final String generation;
+  final bool originalPresent;
+}
 
 /// Android 实验目录内的单一位置。账簿与设备身份由 Rust 独立生成。
 class InternalLedger {
@@ -44,17 +72,28 @@ class InternalLedger {
     final result = await service.core({'kind': 'locate'}, Uint8List(0));
     try {
       result.requireSuccess();
-      return switch (result.report['state']) {
-        'empty' => (state: InternalLedgerState.empty, identity: null),
-        'initializing' => (
-          state: InternalLedgerState.initializing,
-          identity: identity(result.report),
+      final state = InternalLedgerState.values
+          .where((state) => state.name == result.report['state'])
+          .firstOrNull;
+      return switch (state) {
+        InternalLedgerState.empty => (
+          state: state!,
+          identity: null,
+          selection: null,
         ),
-        'registered' => (
-          state: InternalLedgerState.registered,
+        InternalLedgerState.initializing || InternalLedgerState.registered => (
+          state: state!,
           identity: identity(result.report),
+          selection: null,
         ),
-        _ => throw const BootstrapFailure('invalid_response'),
+        InternalLedgerState.pendingOriginalSwitch ||
+        InternalLedgerState.pendingCandidateSwitch ||
+        InternalLedgerState.selectedRestore => (
+          state: state!,
+          identity: null,
+          selection: ActiveRestoreSelection(result.report),
+        ),
+        null => throw const BootstrapFailure('invalid_response'),
       };
     } finally {
       result.clear();

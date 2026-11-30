@@ -58,7 +58,7 @@ class RestoreCandidate {
     }
   }
 
-  Future<Uint8List> _unlock(
+  Future<Uint8List> authenticate(
     InternalLedger ledger,
     void Function() requireCurrent, {
     bool provision = false,
@@ -106,7 +106,7 @@ class RestoreCandidate {
     Uint8List password,
     void Function() requireCurrent,
   ) async {
-    final secret = await _unlock(ledger, requireCurrent, provision: true);
+    final secret = await authenticate(ledger, requireCurrent, provision: true);
     try {
       requireCurrent();
       final result = await archive.callForCandidate(
@@ -125,7 +125,7 @@ class RestoreCandidate {
     InternalLedger ledger,
     void Function() requireCurrent,
   ) async {
-    final secret = await _unlock(ledger, requireCurrent);
+    final secret = await authenticate(ledger, requireCurrent);
     try {
       requireCurrent();
       return _report(

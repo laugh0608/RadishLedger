@@ -11,18 +11,18 @@ use crate::store::DbKey;
 use crate::{CoreError, Result, random_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Registration {
+pub(super) struct Registration {
     format: u32,
     source: Ticket,
     target: Ticket,
     device: String,
-    generation: String,
+    pub(super) generation: String,
     state: State,
 }
 
@@ -42,11 +42,11 @@ fn mismatch() -> CoreError {
 }
 
 impl Registration {
-    fn ready(&self) -> bool {
+    pub(super) fn ready(&self) -> bool {
         matches!(self.state, State::Ready { .. })
     }
 
-    fn report(&self) -> Value {
+    pub(super) fn report(&self) -> Value {
         json!({"candidate":self.target.task_id(), "generation":self.generation,
             "ready":self.ready(), "canProvision":matches!(self.state, State::Registered)})
     }
@@ -70,30 +70,55 @@ impl Registration {
             DbKey::from_secret(key.as_ref())?,
         )
     }
+
+    pub(super) fn verify_ready(
+        &self,
+        directory: &Path,
+        secret: &[u8],
+    ) -> Result<(Reply, [u8; 32])> {
+        let State::Ready { database } = &self.state else {
+            return Err(CoreError::new(
+                "restore_candidate_pending",
+                "先准备并核对候选账簿",
+            ));
+        };
+        let contents =
+            self.open(secret, database)?
+                .reopen(&self.source, directory, CANDIDATE_LIMITS)?;
+        let digest = crate::store::snapshot_store::materialized::digest(
+            &contents,
+            CANDIDATE_LIMITS,
+            &AtomicBool::new(false),
+        )?;
+        Ok((report(self, &contents), digest))
+    }
 }
 
-struct Registry {
+pub(super) struct Registry {
     path: PathBuf,
     _lock: File,
 }
 
 impl Registry {
-    fn lock(directory: &Path) -> Result<Self> {
+    pub(super) fn lock(directory: &Path) -> Result<Self> {
         if !directory.is_absolute() || !directory.is_dir() || directory.as_os_str().len() > 3072 {
-            return Err(mismatch());
+            return Err(CoreError::new("invalid_directory", "实验私有目录不可用"));
         }
-        let path = directory.join("restore-candidate.lock");
-        files::exists(&path)?;
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-            #[cfg(target_os = "android")]
-            options.custom_flags(libc::O_NOFOLLOW);
-        }
-        let lock = options.open(path).map_err(files::io_error)?;
+        // 私有根目录不参与账簿替换或清理。直接锁住目录可以覆盖空活动槽且保持空槽检查无写入。
+        let lock = File::open(directory).map_err(files::io_error)?;
+        #[cfg(not(unix))]
+        let lock = {
+            let path = directory.join("restore-candidate.lock");
+            files::exists(&path)?;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)
+                .map_err(files::io_error)?
+        };
         files::exclusive_lock(&lock)?;
         Ok(Self {
             path: directory.join("restore-candidate.json"),
@@ -116,7 +141,7 @@ impl Registry {
         Ok(Some(record))
     }
 
-    fn require(&self, expected: &str) -> Result<Registration> {
+    pub(super) fn require(&self, expected: &str) -> Result<Registration> {
         files::identity(expected)?;
         let record = self.load()?.ok_or_else(mismatch)?;
         if record.target.task_id() != expected {
@@ -252,18 +277,10 @@ pub(super) fn prepare(
 
 pub(super) fn reopen(directory: &Path, expected: &str, input: &[u8]) -> Result<Reply> {
     let registry = Registry::lock(directory)?;
-    let record = registry.require(expected)?;
-    let State::Ready { database } = &record.state else {
-        return Err(CoreError::new(
-            "restore_candidate_pending",
-            "先用同一份归档继续准备候选账簿",
-        ));
-    };
-    let contents =
-        record
-            .open(input, database)?
-            .reopen(&record.source, directory, CANDIDATE_LIMITS)?;
-    Ok(report(&record, &contents))
+    registry
+        .require(expected)?
+        .verify_ready(directory, input)
+        .map(|(reply, _)| reply)
 }
 
 fn report(record: &Registration, contents: &crate::logical_snapshot::Contents) -> Reply {

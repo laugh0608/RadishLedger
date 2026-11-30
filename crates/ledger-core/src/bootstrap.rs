@@ -15,6 +15,8 @@ use zeroize::Zeroizing;
 mod archive;
 #[path = "bootstrap_restore_candidate.rs"]
 mod restore_candidate;
+#[path = "bootstrap_restore_selection.rs"]
+mod restore_selection;
 
 const SAVE_ATTEMPT: &str = "save-attempt.json";
 
@@ -58,6 +60,8 @@ pub enum Point {
     FixtureSaved,
     LocalSavePrepared,
     LocalSaveCommitted,
+    RestoreSwitchPending,
+    RestoreSwitchPublished,
 }
 
 #[derive(Deserialize)]
@@ -137,6 +141,23 @@ pub enum Action {
     },
     ReopenRestoreCandidate {
         candidate: String,
+    },
+    PreviewRestoreSwitch {
+        candidate: String,
+        original_unlock: Option<Unlock>,
+    },
+    ConfirmRestoreSwitch {
+        candidate: String,
+        original_unlock: Option<Unlock>,
+        confirmation: restore_selection::Confirmation,
+    },
+    OpenSelectedRestore {
+        candidate: String,
+        selection: String,
+    },
+    ResolveOriginalRestoreSwitch {
+        selection: String,
+        original_unlock: Option<Unlock>,
     },
     VerifyArchive {
         stage: String,
@@ -453,6 +474,10 @@ fn point(files: &Files, actual: Point, requested: Option<Point>) -> Result<()> {
         &encode(&json!({"point":actual,"pid":std::process::id()}))?,
         true,
     )?;
+    wait_for_interruption()
+}
+
+fn wait_for_interruption() -> Result<()> {
     // 仅 M0 合成强杀入口。失败也有有界退出，不留无限后台工作。
     let deadline = Instant::now() + Duration::from_secs(45);
     while Instant::now() < deadline {
@@ -637,6 +662,47 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         Action::ReopenRestoreCandidate { candidate } => {
             return restore_candidate::reopen(&request.directory, candidate, input);
         }
+        Action::PreviewRestoreSwitch {
+            candidate,
+            original_unlock,
+        } => {
+            return restore_selection::switch(&request, candidate, *original_unlock, None, input);
+        }
+        Action::ConfirmRestoreSwitch {
+            candidate,
+            original_unlock,
+            confirmation,
+        } => {
+            return restore_selection::switch(
+                &request,
+                candidate,
+                *original_unlock,
+                Some(confirmation),
+                input,
+            );
+        }
+        Action::OpenSelectedRestore {
+            candidate,
+            selection,
+        } => {
+            return restore_selection::open_selected(
+                &request.directory,
+                candidate,
+                selection,
+                input,
+            );
+        }
+        Action::ResolveOriginalRestoreSwitch {
+            selection,
+            original_unlock,
+        } => {
+            return restore_selection::resolve_original(
+                &request,
+                selection,
+                *original_unlock,
+                input,
+            );
+        }
         _ => {}
     }
     if let Action::VerifyArchive { stage, digest } = &request.action {
@@ -651,11 +717,17 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
             text.as_bytes(),
         ));
     }
+    let _selection_gate = restore_candidate::Registry::lock(&request.directory)?;
+    let selection = restore_selection::load(&request.directory)?;
+    if let Action::Locate = request.action {
+        if let Some(report) = selection.location(&_selection_gate)? {
+            return Ok(report);
+        }
+        return locate(&request);
+    }
+    selection.require_original(&request.directory)?;
     if let Action::Create = request.action {
         return create(&request, input);
-    }
-    if let Action::Locate = request.action {
-        return locate(&request);
     }
     let files =
         Files::acquire(&request.directory, &request.run, false)?.with_fault(request.file_fault);

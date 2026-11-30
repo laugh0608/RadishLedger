@@ -283,12 +283,132 @@ fn restore_candidate_reopens_a11_under_the_same_identity_across_processes() {
     assert!(!db.exists());
     assert_eq!(hashes(&original), original_hashes);
     assert_eq!(std::fs::read(export.join("sealed")).unwrap(), cipher);
+    std::fs::rename(&preserved_db, &db).unwrap();
+
+    // 另一个正常可写的原活动库用于核对确认期间的新事实。
+    let active_run = "00000000000000000000000000000001";
+    let active = |action, input: &[u8]| call(directory, active_run, action, input);
+    let (empty_preview, _) = ok(active(
+        json!({"kind":"previewRestoreSwitch","candidate":candidate}),
+        &platform_key,
+    ));
+    assert_eq!(empty_preview["original"]["state"], "empty");
+    let (_, recovery) = ok(active(json!({"kind":"newRecovery"}), &[]));
+    let input = Zeroizing::new([local.as_slice(), &recovery].concat());
+    let (created, _) = ok(active(json!({"kind":"create"}), &input));
+    ok(active(json!({"kind":"confirm"}), &recovery));
+    let old_empty_confirmation = json!({"kind":"confirmRestoreSwitch","candidate":candidate,
+        "confirmation":empty_preview["confirmation"]});
+    assert_eq!(
+        active(old_empty_confirmation, &platform_key).0["error"]["code"],
+        "selection_stale"
+    );
+    let identity = json!([created["vault"], created["device"]]);
+    let writer = |id: &str| {
+        finish(spawn_request(
+            Path::new(env!("CARGO_BIN_EXE_m0-bootstrap-worker")),
+            json!({"abi":1,"directory":directory,"run":active_run,"expected_identity":identity,
+                "action":{"kind":"saveLocal","unlock":"password","command":{"kind":"category",
+                    "id":id,"categoryKind":"expense","name":"Synthetic category"}}}),
+            local,
+        ))
+    };
+    let candidate_and_old = Zeroizing::new([&platform_key[..], local.as_slice()].concat());
+    let preview = || {
+        ok(active(
+            json!({"kind":"previewRestoreSwitch","candidate":candidate,
+        "original_unlock":"password"}),
+            &candidate_and_old,
+        ))
+        .0
+    };
+    let confirm = |proposed: &Value| {
+        json!({"kind":"confirmRestoreSwitch","candidate":candidate,
+        "original_unlock":"password","confirmation":proposed["confirmation"]})
+    };
+    let stale_preview = preview();
+    let category = "00000000000000000000000000000191";
+    ok(writer(category));
+    assert_eq!(
+        active(confirm(&stale_preview), &candidate_and_old).0["error"]["code"],
+        "selection_stale"
+    );
+    let active_dir = directory.join(format!("m0c-{active_run}"));
+    let preserved = hashes(&active_dir);
+    let first = preview();
+    let pause = |preview_report: &Value, point: &str| {
+        let worker = start(
+            directory,
+            active_run,
+            confirm(preview_report),
+            Some(point),
+            &candidate_and_old,
+        );
+        kill_at_marker(&directory.join("restore-switch-paused.json"), worker, point);
+    };
+    pause(&first, "restoreSwitchPending");
+    let locate = || ok(active(json!({"kind":"locate"}), &[])).0;
+    let registration = directory.join("restore-candidate.json");
+    let saved_registration = directory.join("saved-registration");
+    // 原选择待核对时，候选材料不可用仍可用原钥核对原账簿。
+    std::fs::rename(&registration, &saved_registration).unwrap();
+    assert_eq!(locate()["state"], "pendingOriginalSwitch");
+    assert_eq!(writer(category).0["error"]["code"], "selection_uncertain");
+    let resolve = json!({"kind":"resolveOriginalRestoreSwitch","selection":locate()["selection"],"original_unlock":"password"});
+    assert_eq!(
+        active(resolve.clone(), b"wrong").0["error"]["code"],
+        "authentication_failed"
+    );
+    assert_eq!(ok(active(resolve, local)).0["state"], "registered");
+    std::fs::rename(&saved_registration, &registration).unwrap();
+    assert_eq!(
+        active(confirm(&first), &candidate_and_old).0["error"]["code"],
+        "selection_stale"
+    );
+
+    pause(&preview(), "restoreSwitchPublished");
+    let pending = locate();
+    assert_eq!(pending["state"], "pendingCandidateSwitch");
+    assert_eq!(writer(category).0["error"]["code"], "selection_uncertain");
+    let open = json!({"kind":"openSelectedRestore","candidate":candidate,"selection":pending["selection"]});
+    assert_eq!(
+        active(open.clone(), &second_key).0["error"]["code"],
+        "authentication_failed"
+    );
+    assert_eq!(locate(), pending);
+    let (verified, _) = ok(active(open.clone(), &platform_key));
+    assert_eq!(verified["netAssetsMinor"], "18000");
+    assert_eq!(verified["intents"], 7);
+    assert_eq!(verified["activeQueueCount"], 0);
+    assert_eq!(verified["candidate"], *candidate);
+    assert_eq!(locate()["state"], "selectedRestore");
+    assert_eq!(ok(active(open, &platform_key)).0, verified);
+    assert_eq!(writer(category).0["error"]["code"], "selection_stale");
+    assert_eq!(hashes(&active_dir), preserved);
+    assert_eq!(hashes(&original), original_hashes);
+    assert_eq!(std::fs::read(export.join("sealed")).unwrap(), cipher);
+    std::fs::rename(
+        directory.join("restore-selection-v1.json"),
+        directory.join("saved-selection"),
+    )
+    .unwrap();
+    assert_eq!(
+        active(json!({"kind":"locate"}), &[]).0["error"]["code"],
+        "selection_mismatch"
+    );
 }
-fn kill_at(directory: &Path, run: &str, mut child: Child, point: &str) {
-    let marker = directory.join(format!("m0c-{run}/paused.json"));
+fn kill_at(directory: &Path, run: &str, child: Child, point: &str) {
+    kill_at_marker(
+        &directory.join(format!("m0c-{run}/paused.json")),
+        child,
+        point,
+    );
+}
+
+fn kill_at_marker(marker: &Path, mut child: Child, point: &str) {
     let deadline = Instant::now() + Duration::from_secs(35);
     loop {
-        if let Ok(bytes) = std::fs::read(&marker)
+        if let Ok(bytes) = std::fs::read(marker)
             && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
             && value["pid"] == child.id()
             && value["point"] == point

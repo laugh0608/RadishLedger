@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:radishledger_probe/internal_ledger_app.dart';
 import 'package:radishledger_probe/src/bootstrap.dart';
 import 'package:radishledger_probe/src/internal_ledger.dart';
 import 'package:radishledger_probe/src/restore_archive.dart';
@@ -150,6 +151,7 @@ void main() {
     Completer<void>? delayRead;
     messenger.setMockMethodCallHandler(SystemProtection.channel, (call) async {
       if (call.method == 'capabilities') return {'supported': supported};
+      if (call.method == 'internalLedgerStorage') return root.path;
       if (call.method == 'cancel') {
         cancellations++;
         return null;
@@ -256,5 +258,44 @@ void main() {
     await _until(tester, () => find.text('候选账簿已解锁并核对').evaluate().isNotEmpty);
     expect(find.text('净资产 ¥0.00'), findsOneWidget);
     expect(attempts, 2);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(const InternalLedgerApp());
+    await _until(tester, () => find.text('从加密归档恢复').evaluate().isNotEmpty);
+    await _tap(tester, '从加密归档恢复');
+    await _until(tester, () => find.text('解锁候选账簿').evaluate().isNotEmpty);
+    await _tap(tester, '解锁候选账簿');
+    await _until(tester, () => find.text('核对并切换活动账簿').evaluate().isNotEmpty);
+    await _tap(tester, '核对并切换活动账簿');
+    await _until(tester, () => find.text('核对切换内容').evaluate().isNotEmpty);
+    await _tap(tester, '核对切换内容');
+    await _until(tester, () => find.text('确认切换活动账簿').evaluate().isNotEmpty);
+    expect(find.text('原活动槽为空。'), findsOneWidget);
+    await _tap(tester, '取消切换');
+    expect(
+      await tester.runAsync(() async => (await ledger.locate()).state),
+      InternalLedgerState.empty,
+    );
+    await _tap(tester, '核对切换内容');
+    await _until(tester, () => find.text('确认切换活动账簿').evaluate().isNotEmpty);
+    await _tap(tester, '确认切换活动账簿');
+    await _until(tester, () => find.text('解锁活动账簿').evaluate().isNotEmpty);
+    final selected = (await tester.runAsync(ledger.locate))!;
+    expect(selected.state, InternalLedgerState.selectedRestore);
+    expect(selected.selection!.candidate, ready.id);
+    expect(find.text('已解锁并核对活动账簿'), findsNothing);
+    await tester.pageBack();
+    await _until(tester, () => find.text('打开恢复后的活动账簿').evaluate().isNotEmpty);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(const InternalLedgerApp());
+    await _until(tester, () => find.text('打开恢复后的活动账簿').evaluate().isNotEmpty);
+    expect(find.text('创建账簿'), findsNothing);
+    await _tap(tester, '打开恢复后的活动账簿');
+    await _until(tester, () => find.text('解锁活动账簿').evaluate().isNotEmpty);
+    await _tap(tester, '解锁活动账簿');
+    await _until(tester, () => find.text('已解锁并核对活动账簿').evaluate().isNotEmpty);
+    expect(find.text('净资产 ¥0.00'), findsOneWidget);
+    expect(find.text('候选编号 ${ready.id.substring(0, 12)}'), findsOneWidget);
   });
 }

@@ -6,6 +6,8 @@ import 'bootstrap.dart';
 import 'internal_ledger.dart';
 import 'restore_archive.dart';
 import 'restore_candidate.dart';
+import 'restore_switch_page.dart';
+import 'restored_facts.dart';
 
 class RestorePage extends StatefulWidget {
   const RestorePage({
@@ -245,10 +247,20 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
     }
   });
 
-  String _money(String minor) {
-    final value = BigInt.parse(minor);
-    final digits = value.abs().toString().padLeft(3, '0');
-    return '${value.isNegative ? '-' : ''}¥${digits.substring(0, digits.length - 2)}.${digits.substring(digits.length - 2)}';
+  Future<void> _switchCandidate() async {
+    final candidate = _candidate!;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) =>
+            RestoreSwitchPage(ledger: widget.ledger, reviewed: candidate),
+      ),
+    );
+    if (!mounted) return;
+    await _run((epoch) async {
+      final location = await widget.ledger.locate();
+      _requireCurrent(epoch);
+      if (mounted && location.selection != null) Navigator.of(context).pop();
+    });
   }
 
   @override
@@ -280,28 +292,18 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
                   showingCandidate ? '候选账簿已解锁并核对' : '恢复暂存已核对',
                   style: Theme.of(context).textTheme.headlineSmall,
                 ),
-                Text('净资产 ${_money(report['netAssetsMinor'])}'),
-                if ((report['accounts'] as int) > 8)
-                  const Text('按账户标识列出前 8 个余额'),
-                for (final row in (report['balances'] as List).cast<Map>())
-                  Text('${row['name']} · ${_money(row['minor'])}'),
-                Text(
-                  '资产 ${_money(report['assetsMinor'])} · 负债 ${_money(report['liabilitiesMinor'])}',
-                ),
-                Text(
-                  '账户 ${report['accounts']} · 分类 ${report['categories']} · 有效事件 ${report['activeEvents']}',
-                ),
-                Text('修订 ${report['revisions']} · 历史意图 ${report['intents']}'),
-                Text(
-                  '当前删除 ${report['deleted']} · 未决候选 ${report['candidates']}',
-                ),
-                Text('本机快照序号 ${report['sequence']}，其他设备的未同步范围未知。'),
+                ...restoredFacts(report),
                 if (showingCandidate) const Text('新发送队列为空。原活动账簿仍保留。'),
               ],
               if (!widget.protectionAvailable &&
                   (report != null || candidate != null))
                 const Text('设备认证不可用，受保护的候选账簿暂不可用。'),
               if (candidate?.ready == true && _session == null) ...[
+                if (showingCandidate)
+                  FilledButton(
+                    onPressed: _busy ? null : _switchCandidate,
+                    child: const Text('核对并切换活动账簿'),
+                  ),
                 FilledButton(
                   onPressed: _busy || !widget.protectionAvailable
                       ? null

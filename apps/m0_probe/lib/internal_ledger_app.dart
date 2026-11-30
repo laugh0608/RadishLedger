@@ -9,6 +9,7 @@ import 'src/local_book.dart';
 import 'src/monthly_summary.dart';
 import 'src/archive_download.dart';
 import 'src/restore_page.dart';
+import 'src/restore_switch_page.dart';
 
 class InternalLedgerApp extends StatelessWidget {
   const InternalLedgerApp({
@@ -69,6 +70,7 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
       setState(() {
         _ledger = ledger;
         _location = location;
+        if (location.selection != null) _book = null;
         _deviceAuthentication = capabilities['supported'] == true;
         _message = null;
         _busy = false;
@@ -76,6 +78,8 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
     } catch (error) {
       if (mounted) {
         setState(() {
+          _location = null;
+          _book = null;
           _message = _explain(error);
           _busy = false;
         });
@@ -176,6 +180,7 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
     });
     BootstrapResult? result;
     var accepted = false;
+    var refreshSelection = false;
     try {
       result = await action(input);
       if (!mounted || epoch != _epoch) return false;
@@ -201,7 +206,11 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
           ? null
           : Uint8List.fromList(result.secret);
       setState(() {
-        _location = (state: InternalLedgerState.registered, identity: identity);
+        _location = (
+          state: InternalLedgerState.registered,
+          identity: identity,
+          selection: null,
+        );
         _book = book;
         _pendingConfirmation = !ready;
         _reissuing = false;
@@ -216,6 +225,13 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
       accepted = true;
     } catch (error) {
       if (mounted && epoch == _epoch) {
+        refreshSelection =
+            error is BootstrapFailure &&
+            const {
+              'selection_stale',
+              'selection_uncertain',
+              'selection_mismatch',
+            }.contains(error.code);
         setState(() {
           final uncertain =
               saving &&
@@ -228,7 +244,8 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                     'invalid_response',
                     'selection_changed',
                   }.contains(error.code));
-          if (uncertain ||
+          if (refreshSelection ||
+              uncertain ||
               error is BootstrapFailure &&
                   (error.code == 'stale_revision' ||
                       error.code == 'stale_candidates' ||
@@ -241,7 +258,12 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                           }.contains(error.code))) {
             _book = null;
           }
-          if (error is BootstrapFailure &&
+          if (refreshSelection) {
+            _pendingConfirmation = false;
+            _reissuing = false;
+            _clearIssued();
+            _location = null;
+          } else if (error is BootstrapFailure &&
               (error.code == 'bootstrap_publish_uncertain' ||
                   error.code == 'selection_changed' ||
                   error.code == 'invalid_response')) {
@@ -261,7 +283,8 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
     } finally {
       result?.clear();
       input.fillRange(0, input.length, 0);
-      if (((canWrite && !saving) ||
+      if ((refreshSelection ||
+              (canWrite && !saving) ||
               (saving && _book == null) ||
               epoch != _epoch) &&
           !accepted &&
@@ -420,6 +443,17 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                         : '已保存到本机',
                   ),
                 )
+              else if (ledger != null && location?.selection != null)
+                FilledButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _openRecovery(ledger, selected: true),
+                  child: Text(
+                    location!.state == InternalLedgerState.selectedRestore
+                        ? '打开恢复后的活动账簿'
+                        : '核对活动切换结果',
+                  ),
+                )
               else if (ledger != null && location != null)
                 ..._form(context, ledger, location)
               else if (!_busy)
@@ -429,6 +463,24 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+
+  Future<void> _openRecovery(
+    InternalLedger ledger, {
+    bool selected = false,
+  }) async {
+    _input.clear();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => selected
+            ? RestoreSwitchPage(ledger: ledger)
+            : RestorePage(
+                ledger: ledger,
+                protectionAvailable: _deviceAuthentication,
+              ),
+      ),
+    );
+    if (mounted) await _load();
   }
 
   List<Widget> _form(
@@ -505,19 +557,7 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
       ),
       if (!_pendingConfirmation && !initializing)
         OutlinedButton(
-          onPressed: _busy
-              ? null
-              : () {
-                  _input.clear();
-                  Navigator.of(context).push<void>(
-                    MaterialPageRoute(
-                      builder: (_) => RestorePage(
-                        ledger: ledger,
-                        protectionAvailable: _deviceAuthentication,
-                      ),
-                    ),
-                  );
-                },
+          onPressed: _busy ? null : () => _openRecovery(ledger),
           child: const Text('从加密归档恢复'),
         ),
       if (!empty)
