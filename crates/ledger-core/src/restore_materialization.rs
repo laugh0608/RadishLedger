@@ -1,19 +1,21 @@
-//! 已核对暂存到独立 SQLCipher 候选，始终在宿主试验中运行。
+//! 已核对暂存到独立 SQLCipher 候选。活动选择由独立入口负责。
 use super::*;
+#[cfg(all(test, unix))]
 use crate::archive_container::restored::RestoredContents;
 use crate::bootstrap_files as io;
 use crate::store::snapshot_store::materialized;
 use std::fs::File;
+#[cfg(all(test, unix))]
 use std::path::PathBuf;
 
-pub(super) struct StageInput<'a> {
+pub(crate) struct StageInput<'a> {
     pub task: &'a Task,
     pub parent: &'a Path,
     pub archive: &'a [u8],
     pub password: &'a [u8],
 }
 
-pub(super) struct Candidate {
+pub(crate) struct Candidate {
     pub ticket: Ticket,
     pub device: String,
     pub key: DbKey,
@@ -21,7 +23,7 @@ pub(super) struct Candidate {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Point {
+pub(crate) enum Point {
     Registered,
     BeforeCommit,
     Written,
@@ -33,6 +35,7 @@ fn fingerprint(ticket: &Ticket) -> Result<String> {
     Ok(crate::crypto::hex(&Sha256::digest(bytes)))
 }
 
+#[cfg(all(test, unix))]
 pub(super) fn directory(parent: &Path, ticket: &Ticket) -> PathBuf {
     parent.join(format!("restore-{}", ticket.task_id()))
 }
@@ -51,15 +54,19 @@ pub(super) fn sync_database(path: &Path) -> Result<()> {
 }
 
 impl Candidate {
-    pub fn new(stage: &Task) -> Result<Self> {
-        let ticket = Ticket {
+    pub(crate) fn new_ticket(source: &Ticket) -> Result<Ticket> {
+        Ok(Ticket {
             task_id: crate::random_id()?,
             target_id: crate::random_id()?,
-            archive_id: stage.ticket.archive_id,
-            input_sha256: fingerprint(stage.ticket())?,
-        };
+            archive_id: source.archive_id,
+            input_sha256: fingerprint(source)?,
+        })
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn new(stage: &Task) -> Result<Self> {
         Ok(Self {
-            ticket,
+            ticket: Self::new_ticket(stage.ticket())?,
             device: crate::random_id()?,
             key: DbKey::random()?,
             allow_create: true,
@@ -77,15 +84,63 @@ impl Candidate {
         })
     }
 
+    #[cfg(all(test, unix))]
     pub fn prepare(
         &mut self,
         input: &StageInput<'_>,
         parent: &Path,
         limits: Limits,
         cancel: &AtomicBool,
+        observe: impl FnMut(Point) -> Result<()>,
+    ) -> Result<Contents> {
+        self.prepare_bound(input, input.task.ticket(), parent, limits, cancel, observe)
+    }
+
+    pub(crate) fn reserve(parent: &Path, ticket: &Ticket) -> Result<()> {
+        let files = files::Files::acquire(parent, ticket, true)?;
+        files.require_preparing()?;
+        if !files.can_initialize() || files.database_exists()? {
+            return Err(materialized::mismatch());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reopen(
+        &self,
+        source: &Ticket,
+        parent: &Path,
+        limits: Limits,
+    ) -> Result<Contents> {
+        self.check_stage(source)?;
+        let target = files::Files::acquire(parent, &self.ticket, false)?;
+        target.require_preparing()?;
+        if target.can_initialize() || !target.database_exists()? {
+            return Err(materialized::mismatch());
+        }
+        let store = materialized::open(
+            &target.path.join("stage.db"),
+            &self.key,
+            &self.ticket,
+            &self.device,
+            true,
+        )?;
+        materialized::verify_stage(&store, source)?;
+        materialized::inspect_ready(&store, limits, &AtomicBool::new(false))
+    }
+
+    pub(crate) fn prepare_bound(
+        &mut self,
+        input: &StageInput<'_>,
+        source: &Ticket,
+        parent: &Path,
+        limits: Limits,
+        cancel: &AtomicBool,
         mut observe: impl FnMut(Point) -> Result<()>,
     ) -> Result<Contents> {
-        self.check_stage(input.task.ticket())?;
+        self.check_stage(source)?;
+        if !source.same_archive(input.task.ticket()) {
+            return Err(materialized::mismatch());
+        }
         // inspect_locked 在整个闭包期间持有暂存锁，先暂存后目标。
         input.task.inspect_locked(
             input.parent,
@@ -101,7 +156,7 @@ impl Candidate {
                     &self.key,
                     &self.ticket,
                     &self.device,
-                    verified.ticket(),
+                    source,
                     target.can_initialize(),
                 )?;
                 target.mark_initialized()?;
@@ -130,6 +185,7 @@ impl Candidate {
         )
     }
 
+    #[cfg(all(test, unix))]
     pub fn prepare_restored(
         &mut self,
         input: &StageInput<'_>,

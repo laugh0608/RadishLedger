@@ -13,6 +13,8 @@ use zeroize::Zeroizing;
 
 #[path = "bootstrap_archive.rs"]
 mod archive;
+#[path = "bootstrap_restore_candidate.rs"]
+mod restore_candidate;
 
 const SAVE_ATTEMPT: &str = "save-attempt.json";
 
@@ -117,6 +119,24 @@ pub enum Action {
     DiscardRestore {
         stage: String,
         ticket: crate::restore_stage::Ticket,
+    },
+    LocateRestoreCandidate,
+    RegisterRestoreCandidate {
+        input_directory: PathBuf,
+        stage: String,
+        ticket: crate::restore_stage::Ticket,
+    },
+    NewRestoreProtection {
+        candidate: String,
+    },
+    PrepareRestoreCandidate {
+        candidate: String,
+        input_directory: PathBuf,
+        stage: String,
+        ticket: crate::restore_stage::Ticket,
+    },
+    ReopenRestoreCandidate {
+        candidate: String,
     },
     VerifyArchive {
         stage: String,
@@ -581,6 +601,41 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         }
         Action::DiscardRestore { stage, ticket } => {
             return archive::discard_restore(&request.directory, stage, ticket.clone(), input);
+        }
+        Action::LocateRestoreCandidate => return restore_candidate::locate(&request.directory),
+        Action::RegisterRestoreCandidate {
+            input_directory,
+            stage,
+            ticket,
+        } => {
+            return restore_candidate::register(
+                &request.directory,
+                input_directory,
+                stage,
+                ticket.clone(),
+                input,
+            );
+        }
+        Action::NewRestoreProtection { candidate } => {
+            return restore_candidate::new_protection(&request.directory, candidate);
+        }
+        Action::PrepareRestoreCandidate {
+            candidate,
+            input_directory,
+            stage,
+            ticket,
+        } => {
+            return restore_candidate::prepare(
+                &request.directory,
+                candidate,
+                input_directory,
+                stage,
+                ticket.clone(),
+                input,
+            );
+        }
+        Action::ReopenRestoreCandidate { candidate } => {
+            return restore_candidate::reopen(&request.directory, candidate, input);
         }
         _ => {}
     }

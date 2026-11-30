@@ -3,7 +3,7 @@ use super::Reply;
 use crate::archive_container::{self, CANDIDATE_LIMITS};
 use crate::bootstrap_files::{self, io_error};
 use crate::logical_snapshot;
-use crate::restore_stage::{Task, Ticket, VerifiedStage};
+use crate::restore_stage::{Task, Ticket};
 use crate::store::DbKey;
 use crate::{CoreError, Result, store::Store};
 use serde_json::{Value, json};
@@ -13,7 +13,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-fn stage_path(directory: &Path, stage: &str) -> Result<PathBuf> {
+pub(super) fn stage_path(directory: &Path, stage: &str) -> Result<PathBuf> {
     let invalid = || CoreError::new("invalid_archive_stage", "归档暂存目录无效");
     let suffix = stage.strip_prefix("archive-").ok_or_else(invalid)?;
     if !directory.is_absolute()
@@ -87,8 +87,7 @@ pub(super) fn verify(
     Ok(())
 }
 
-fn restored_report(stage: &VerifiedStage) -> Value {
-    let contents = stage.contents();
+pub(super) fn restored_report(contents: &logical_snapshot::Contents, ticket: &Ticket) -> Value {
     let facts = &contents.facts;
     let verification = &contents.verification;
     // 名称已按逻辑快照契约限制在 256 字节以内，只返回适合桥接回执的核对样本。
@@ -97,7 +96,7 @@ fn restored_report(stage: &VerifiedStage) -> Value {
     }).collect();
     json!({
         "balances":balances,
-        "ticket":stage.ticket(),
+        "ticket":ticket,
         "sequence":facts.sequence,
         "accounts":facts.accounts.len(),
         "categories":facts.categories.len(),
@@ -112,7 +111,7 @@ fn restored_report(stage: &VerifiedStage) -> Value {
     })
 }
 
-fn restore_input(parent: &Path) -> Result<Vec<u8>> {
+pub(super) fn restore_input(parent: &Path) -> Result<Vec<u8>> {
     bootstrap_files::read(
         &parent.join("source.rla"),
         archive_container::MAX_SEALED_BYTES,
@@ -151,7 +150,7 @@ pub(super) fn prepare_restore(directory: &Path, stage: &str, password: &[u8]) ->
     };
     let (_, key) = task.into_parts();
     Ok(Reply::secret(
-        restored_report(&verified),
+        restored_report(verified.contents(), verified.ticket()),
         key.into_secret().as_ref(),
     ))
 }
@@ -174,7 +173,10 @@ pub(super) fn inspect_restore(
         CANDIDATE_LIMITS,
         &AtomicBool::new(false),
     )?;
-    Ok(Reply::public(restored_report(&verified)))
+    Ok(Reply::public(restored_report(
+        verified.contents(),
+        verified.ticket(),
+    )))
 }
 
 pub(super) fn discard_restore(

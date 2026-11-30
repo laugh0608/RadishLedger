@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'bootstrap.dart';
 import 'internal_ledger.dart';
 import 'restore_archive.dart';
+import 'restore_candidate.dart';
 
 class RestorePage extends StatefulWidget {
   const RestorePage({
@@ -21,9 +22,11 @@ class RestorePage extends StatefulWidget {
 class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
   final _password = TextEditingController();
   RestoreArchive? _session;
+  RestoreCandidate? _candidate;
   Map<String, dynamic>? _report;
   bool _busy = false;
   bool _choosing = false;
+  bool _authenticating = false;
   int _epoch = 0;
   String? _message;
 
@@ -31,11 +34,22 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(
+      _run((epoch) async {
+        final candidate = await RestoreCandidate.locate(widget.ledger);
+        if (mounted && epoch == _epoch) _candidate = candidate;
+      }),
+    );
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed || _choosing) return;
+    if (state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.detached ||
+        _choosing ||
+        (_authenticating && state == AppLifecycleState.inactive)) {
+      return;
+    }
     _stop(lock: true);
   }
 
@@ -67,17 +81,28 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
       'archive_content_auth_failed' ||
       'invalid_archive_payload' => '归档内容未通过认证或关系核对。',
       'restore_mismatch' || 'restore_stage_missing' => '恢复输入或暂存库已变化，请保留现场核对。',
+      'restore_candidate_mismatch' => '候选与归档或登记不一致。请使用原归档核对，已登记的候选仍保留。',
+      'authentication_unavailable' ||
+      'unsupported' => '设备认证不可用，无法准备或打开受保护的候选账簿。',
+      'item_missing' ||
+      'item_invalidated' ||
+      'material_missing' ||
+      'corrupt_protection' => '候选的系统保护材料不可用。已保留候选、原账簿和原归档。',
+      'user_cancelled' || 'interrupted' => '已停止设备认证。本机活动账簿和原归档保留。',
       _ => '恢复未完成（$code）。原归档和活动账簿已保留。',
     };
   }
 
-  Future<void> _discard({bool releaseOnError = false}) async {
+  Future<void> _discard({
+    bool releaseOnError = false,
+    bool announce = true,
+  }) async {
     final session = _session;
     if (session == null) return;
     try {
       await session.discard();
       _session = null;
-      _message = '已清理本次恢复暂存。';
+      if (announce) _message = '已清理本次恢复暂存。';
     } catch (_) {
       if (!mounted || releaseOnError) {
         session.forgetKey();
@@ -91,7 +116,10 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _run(Future<void> Function(int) action) async {
+  Future<void> _run(
+    Future<void> Function(int) action, {
+    bool refreshCandidate = false,
+  }) async {
     if (_busy) return;
     final epoch = ++_epoch;
     setState(() {
@@ -104,6 +132,13 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
       if (mounted && epoch == _epoch) _message = _explain(error);
     } finally {
       if (!mounted || epoch != _epoch) await _discard(releaseOnError: true);
+      if (mounted && refreshCandidate) {
+        try {
+          _candidate = await RestoreCandidate.locate(widget.ledger);
+        } catch (error) {
+          _message ??= _explain(error);
+        }
+      }
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -112,8 +147,12 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
     _epoch++;
     _password.clear();
     _report = null;
+    if (_authenticating) {
+      _authenticating = false;
+      unawaited(_cancelProtection());
+    }
     if (_busy) {
-      setState(() => _message = '已停止等待，将清理本次暂存。');
+      setState(() => _message = '已停止等待。已登记的候选会保留。');
     } else if (_session != null) {
       unawaited(_run((_) => _discard(releaseOnError: lock)));
     } else {
@@ -121,7 +160,16 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _cancelProtection() async {
+    try {
+      await widget.ledger.service.platform.cancel();
+    } catch (error) {
+      if (mounted) setState(() => _message = _explain(error));
+    }
+  }
+
   Future<void> _choose() => _run((epoch) async {
+    _report = null;
     _choosing = true;
     bool? selected;
     try {
@@ -142,6 +190,61 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
     if (mounted && epoch == _epoch) _report = report;
   });
 
+  void _requireCurrent(int epoch) {
+    if (!mounted || epoch != _epoch) {
+      throw const BootstrapFailure('interrupted');
+    }
+  }
+
+  Future<void> _prepareCandidate() => _run((epoch) async {
+    final password = Uint8List.fromList(utf8.encode(_password.text));
+    _password.clear();
+    FocusManager.instance.primaryFocus?.unfocus();
+    final session = _session!;
+    try {
+      final platform = widget.ledger.service.platform;
+      if ((await platform.capabilities())['supported'] != true) {
+        throw const BootstrapFailure('authentication_unavailable');
+      }
+      _requireCurrent(epoch);
+      final candidate = await RestoreCandidate.register(
+        widget.ledger,
+        session,
+        password,
+      );
+      _requireCurrent(epoch);
+      _candidate = candidate;
+      _authenticating = true;
+      final report = await candidate.prepare(
+        widget.ledger,
+        session,
+        password,
+        () => _requireCurrent(epoch),
+      );
+      _requireCurrent(epoch);
+      _report = report;
+      await _discard(announce: false);
+    } finally {
+      _authenticating = false;
+      password.fillRange(0, password.length, 0);
+    }
+  }, refreshCandidate: true);
+
+  Future<void> _reopenCandidate() => _run((epoch) async {
+    _report = null;
+    _authenticating = true;
+    try {
+      final report = await _candidate!.reopen(
+        widget.ledger,
+        () => _requireCurrent(epoch),
+      );
+      _requireCurrent(epoch);
+      _report = report;
+    } finally {
+      _authenticating = false;
+    }
+  });
+
   String _money(String minor) {
     final value = BigInt.parse(minor);
     final digits = value.abs().toString().padLeft(3, '0');
@@ -151,6 +254,8 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final report = _report;
+    final showingCandidate = report?['candidate'] != null;
+    final candidate = _candidate;
     return PopScope(
       canPop: !_busy && _session == null,
       onPopInvokedWithResult: (popped, _) {
@@ -162,12 +267,17 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
           child: ListView(
             padding: const EdgeInsets.all(20),
             children: [
-              if (report == null) ...[
+              if (report == null && candidate == null) ...[
                 const Text('在独立空目标恢复并核对合成账务。离开页面或切到后台会清理暂存，原归档和本机账簿保留。'),
                 const SizedBox(height: 12),
-              ] else ...[
+              ],
+              if (candidate != null && !candidate.ready)
+                const Text('候选账簿已登记。使用同一份原归档核对后，可继续准备。'),
+              if (candidate != null)
+                Text('候选编号 ${candidate.id.substring(0, 12)}'),
+              if (report != null) ...[
                 Text(
-                  '恢复暂存已核对',
+                  showingCandidate ? '候选账簿已解锁并核对' : '恢复暂存已核对',
                   style: Theme.of(context).textTheme.headlineSmall,
                 ),
                 Text('净资产 ${_money(report['netAssetsMinor'])}'),
@@ -186,13 +296,23 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
                   '当前删除 ${report['deleted']} · 未决候选 ${report['candidates']}',
                 ),
                 Text('本机快照序号 ${report['sequence']}，其他设备的未同步范围未知。'),
-                Text(
-                  widget.protectionAvailable
-                      ? '当前暂存仅供核对，尚未切换活动账簿。'
-                      : '设备认证不可用，暂存不能切换为活动账簿。',
-                ),
+                if (showingCandidate) const Text('新发送队列为空。原活动账簿仍保留。'),
               ],
-              if (_session == null)
+              if (!widget.protectionAvailable &&
+                  (report != null || candidate != null))
+                const Text('设备认证不可用，受保护的候选账簿暂不可用。'),
+              if (candidate?.ready == true && _session == null) ...[
+                FilledButton(
+                  onPressed: _busy || !widget.protectionAvailable
+                      ? null
+                      : _reopenCandidate,
+                  child: const Text('解锁候选账簿'),
+                ),
+                OutlinedButton(
+                  onPressed: _busy ? null : _choose,
+                  child: const Text('选择本机归档'),
+                ),
+              ] else if (_session == null)
                 FilledButton(
                   onPressed: _busy ? null : _choose,
                   child: const Text('选择本机归档'),
@@ -208,6 +328,15 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
                   enableIMEPersonalizedLearning: false,
                   decoration: const InputDecoration(labelText: '归档口令'),
                 ),
+                if (report != null &&
+                    !showingCandidate &&
+                    candidate?.ready != true)
+                  OutlinedButton(
+                    onPressed: _busy || !widget.protectionAvailable
+                        ? null
+                        : _prepareCandidate,
+                    child: Text(candidate == null ? '准备候选账簿' : '继续准备候选账簿'),
+                  ),
                 FilledButton(
                   onPressed: _busy ? null : _review,
                   child: Text(_session!.hasTarget ? '重新打开暂存核对' : '恢复到空暂存并核对'),

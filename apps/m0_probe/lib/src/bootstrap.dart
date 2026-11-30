@@ -140,9 +140,22 @@ class SystemProtection {
     String run,
     String generation,
     Uint8List secret,
+  ) => _create('create', run, generation, secret);
+
+  Future<Map<String, dynamic>> createRestoreCandidate(
+    String run,
+    String generation,
+    Uint8List secret,
+  ) => _create('createRestoreCandidate', run, generation, secret);
+
+  Future<Map<String, dynamic>> _create(
+    String method,
+    String run,
+    String generation,
+    Uint8List secret,
   ) async {
     try {
-      final result = await _call<Map>('create', {
+      final result = await _call<Map>(method, {
         'run': run,
         'generation': generation,
         'secret': secret,

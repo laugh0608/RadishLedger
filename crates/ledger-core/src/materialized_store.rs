@@ -1,15 +1,24 @@
-//! Unix 测试专用布局。活动事实共用 Store，原意图与任务只作历史。
+//! 恢复候选布局。账务事实共用 Store，原意图与任务只作历史。
 use super::*;
-use crate::archive_container::{Limits as ArchiveLimits, json::scan, restored::History as Segment};
+#[cfg(all(test, unix))]
+use crate::archive_container::restored::History as Segment;
+use crate::archive_container::{Limits as ArchiveLimits, json::scan};
 use crate::restore_stage::Ticket;
 use sha2::{Digest, Sha256};
 
+#[cfg(all(test, unix))]
 #[path = "restored_snapshot.rs"]
 mod restored_snapshot;
+#[cfg(all(test, unix))]
 pub(crate) use restored_snapshot::{CapturePoint, capture};
+#[cfg(all(test, unix))]
 #[path = "materialized_roundtrip.rs"]
 mod materialized_roundtrip;
-use materialized_roundtrip::{check_segment_indexes, read_segments};
+#[cfg(all(test, unix))]
+use materialized_roundtrip::check_segment_indexes;
+#[cfg(all(test, unix))]
+use materialized_roundtrip::read_segments;
+#[cfg(all(test, unix))]
 pub(crate) use materialized_roundtrip::{inspect_restored_ready, prepare_restored, write_restored};
 
 const LEGACY_VERSION: i64 = 1002;
@@ -77,7 +86,7 @@ pub(crate) fn supports_version(version: i64) -> bool {
 }
 
 fn has_history_digest(version: i64) -> bool {
-    matches!(version, CAPTURE_VERSION | RESTORED_VERSION)
+    version == CAPTURE_VERSION || (cfg!(all(test, unix)) && version == RESTORED_VERSION)
 }
 
 fn bounded<T: Serialize>(
@@ -215,6 +224,11 @@ fn prepare_layout(
     if actual != layout && !(layout == CAPTURE_VERSION && actual == LEGACY_VERSION) {
         return Err(mismatch());
     }
+    verify_stage(&store, stage)?;
+    Ok(store)
+}
+
+pub(crate) fn verify_stage(store: &Store, stage: &Ticket) -> Result<()> {
     let recorded_stage: String = store
         .connection
         .query_row(
@@ -226,7 +240,7 @@ fn prepare_layout(
     if recorded_stage != json_text(stage)? {
         return Err(mismatch());
     }
-    Ok(store)
+    Ok(())
 }
 
 fn ordered<T>(values: &[T], key: impl Fn(&T) -> &str) -> Vec<&T> {
@@ -306,6 +320,7 @@ pub(crate) fn reserved_ids(imports: Option<&ImportHistory>) -> [(&'static str, B
     ]
 }
 
+#[cfg(all(test, unix))]
 pub(crate) fn check_new_write(connection: &Connection, write: &Write) -> Result<()> {
     let version = version(connection)?;
     if supports_version(version) {
@@ -630,6 +645,9 @@ pub(crate) fn inspect_ready(
     let tx = store.connection.unchecked_transaction().map_err(db_error)?;
     require_empty_queue(&tx)?;
     let layout = version(&tx)?;
+    if layout == CAPTURE_VERSION {
+        check_capture_columns(&tx, cancel)?;
+    }
     let (history, expected) = read_history(
         &tx,
         layout,
@@ -679,6 +697,7 @@ fn require_empty_queue(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(test, unix))]
 pub(crate) fn has_restored_history(store: &Store) -> Result<bool> {
     Ok(version(&store.connection)? == RESTORED_VERSION)
 }
@@ -781,6 +800,7 @@ fn check_identity_indexes(
     Ok(())
 }
 
+#[cfg(all(test, unix))]
 pub(crate) fn preview(
     store: &Store,
     bytes: &[u8],

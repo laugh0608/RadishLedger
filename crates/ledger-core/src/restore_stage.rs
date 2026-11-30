@@ -14,9 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "restore_files.rs"]
 mod files;
-#[cfg(all(test, unix))]
 #[path = "restore_materialization.rs"]
-mod materialization;
+pub(crate) mod materialization;
 #[cfg(all(test, unix))]
 #[path = "restore_selection.rs"]
 mod restore_selection;
@@ -38,6 +37,10 @@ pub struct Ticket {
     input_sha256: String,
 }
 impl Ticket {
+    pub(crate) fn same_archive(&self, other: &Self) -> bool {
+        self.archive_id == other.archive_id && self.input_sha256 == other.input_sha256
+    }
+
     pub fn task_id(&self) -> &str {
         &self.task_id
     }

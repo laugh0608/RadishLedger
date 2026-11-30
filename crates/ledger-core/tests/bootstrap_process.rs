@@ -161,6 +161,129 @@ fn hashes(path: &Path) -> std::collections::BTreeMap<String, String> {
         })
         .collect()
 }
+
+#[test]
+fn restore_candidate_reopens_a11_under_the_same_identity_across_processes() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path();
+    let run = crypto::fingerprint(b"A11 restore candidate")[..32].to_string();
+    let fixture = |action, secret: &[u8]| call(directory, &run, action, secret);
+    let local = b"public synthetic original";
+    let password = b"public synthetic candidate archive";
+    let (_, recovery) = ok(fixture(json!({"kind":"newRecovery"}), &[]));
+    let input = Zeroizing::new([local.as_slice(), &recovery].concat());
+    let (created, _) = ok(fixture(json!({"kind":"create"}), &input));
+    ok(fixture(json!({"kind":"confirm"}), &recovery));
+    let (seeded, _) = ok(fixture(
+        json!({"kind":"seed","unlock":"recovery"}),
+        &recovery,
+    ));
+    assert_nonempty(&seeded);
+    let export = directory.join("archive-export");
+    std::fs::create_dir(&export).unwrap();
+    let input = Zeroizing::new([local.as_slice(), password].concat());
+    ok(finish(spawn_request(
+        Path::new(env!("CARGO_BIN_EXE_m0-bootstrap-worker")),
+        json!({"abi":1,"directory":directory,"run":run,
+            "expected_identity":[created["vault"],created["device"]],
+            "action":{"kind":"prepareArchive","unlock":"password","stage":"archive-export","archive_bytes":password.len()}}),
+        &input,
+    )));
+    let original = directory.join(format!("m0c-{run}"));
+    let original_hashes = hashes(&original);
+    let cipher = std::fs::read(export.join("sealed")).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let stage_at = |name: &str| {
+        let path = cache.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("source.rla"), &cipher).unwrap();
+        let (report, secret) = ok(call(
+            cache.path(),
+            &run,
+            json!({"kind":"prepareRestore","stage":name}),
+            password,
+        ));
+        (path, report["ticket"].clone(), secret)
+    };
+    let (first_path, first_ticket, first_key) = stage_at("archive-before");
+    let register = |stage: &str, ticket: &Value, secret: &[u8]| {
+        let input = Zeroizing::new([secret, password].concat());
+        ok(fixture(json!({"kind":"registerRestoreCandidate", "stage":stage,"ticket":ticket,"input_directory":cache.path()}), &input)).0
+    };
+    let registered = register("archive-before", &first_ticket, &first_key);
+    let candidate = &registered["candidate"];
+    let reopen = json!({"kind":"reopenRestoreCandidate","candidate":candidate});
+    let provision = json!({"kind":"newRestoreProtection","candidate":candidate});
+    let (_, platform_key) = ok(fixture(provision.clone(), &[]));
+    assert_eq!(
+        fixture(reopen.clone(), &platform_key).0["error"]["code"],
+        "restore_candidate_pending"
+    );
+    let finish_candidate = |stage: &str, ticket: &Value, stage_key: &[u8], password: &[u8]| {
+        let input = Zeroizing::new([&platform_key[..], stage_key, password].concat());
+        fixture(
+            json!({"kind":"prepareRestoreCandidate","candidate":candidate,"stage":stage,"ticket":ticket,"input_directory":cache.path()}),
+            &input,
+        )
+    };
+    assert_eq!(
+        finish_candidate("archive-before", &first_ticket, &first_key, b"wrong").0["error"]["code"],
+        "archive_unlock_failed"
+    );
+    assert_eq!(
+        fixture(provision, &[]).0["error"]["code"],
+        "restore_candidate_mismatch"
+    );
+    let bootstrap_path = directory.join("restore-candidate.json");
+    let protected: Value =
+        serde_json::from_slice(&std::fs::read(&bootstrap_path).unwrap()).unwrap();
+    std::fs::remove_dir_all(first_path).unwrap();
+    let (second_path, second_ticket, second_key) = stage_at("archive-reselected");
+    let resumed = register("archive-reselected", &second_ticket, &second_key);
+    assert_eq!(resumed["candidate"], *candidate);
+    assert_eq!(resumed["generation"], registered["generation"]);
+    assert_eq!(resumed["canProvision"], false);
+    let (prepared, _) = ok(finish_candidate(
+        "archive-reselected",
+        &second_ticket,
+        &second_key,
+        password,
+    ));
+    assert_eq!(
+        std::fs::read(second_path.join("source.rla")).unwrap(),
+        cipher
+    );
+    std::fs::remove_dir_all(second_path).unwrap();
+    let ready: Value = serde_json::from_slice(&std::fs::read(bootstrap_path).unwrap()).unwrap();
+    assert_eq!(protected["state"]["database"], ready["state"]["database"]);
+    assert_eq!(
+        fixture(reopen.clone(), &second_key).0["error"]["code"],
+        "authentication_failed"
+    );
+    let (reopened, _) = ok(fixture(reopen.clone(), &platform_key));
+    assert_eq!(prepared, reopened);
+    for (field, expected) in [
+        ("netAssetsMinor", json!("18000")),
+        ("revisions", json!(8)),
+        ("intents", json!(7)),
+        ("deleted", json!(1)),
+        ("candidates", json!(2)),
+        ("activeQueueCount", json!(0)),
+    ] {
+        assert_eq!(reopened[field], expected, "{field}");
+    }
+    assert_eq!(reopened["candidate"], *candidate);
+    let db = directory.join(format!("restore-{}/stage.db", candidate.as_str().unwrap()));
+    let preserved_db = directory.join("preserved.db");
+    std::fs::rename(&db, &preserved_db).unwrap();
+    assert_eq!(
+        fixture(reopen, &platform_key).0["error"]["code"],
+        "restore_stage_missing"
+    );
+    assert!(!db.exists());
+    assert_eq!(hashes(&original), original_hashes);
+    assert_eq!(std::fs::read(export.join("sealed")).unwrap(), cipher);
+}
 fn kill_at(directory: &Path, run: &str, mut child: Child, point: &str) {
     let marker = directory.join(format!("m0c-{run}/paused.json"));
     let deadline = Instant::now() + Duration::from_secs(35);

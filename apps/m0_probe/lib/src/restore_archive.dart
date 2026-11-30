@@ -74,49 +74,74 @@ class RestoreArchive {
         }, input);
         result.requireSuccess();
       }
-      final report = result.report;
-      for (final field in [
-        'accounts',
-        'categories',
-        'activeEvents',
-        'revisions',
-        'intents',
-        'deleted',
-        'candidates',
-        'sequence',
-      ]) {
-        if (report[field] is! int || (report[field] as int) < 0) {
-          throw const BootstrapFailure('invalid_response');
-        }
-      }
-      for (final field in [
-        'netAssetsMinor',
-        'assetsMinor',
-        'liabilitiesMinor',
-      ]) {
-        if (report[field] is! String ||
-            !RegExp(r'^-?(0|[1-9][0-9]*)$').hasMatch(report[field])) {
-          throw const BootstrapFailure('invalid_response');
-        }
-      }
-      final balances = report['balances'];
-      if (balances is! List ||
-          balances.length != (report['accounts'] as int).clamp(0, 8) ||
-          balances.any(
-            (row) =>
-                row is! Map ||
-                row['name'] is! String ||
-                row['minor'] is! String ||
-                !RegExp(
-                  r'^-?(0|[1-9][0-9]*)$',
-                ).hasMatch(row['minor'] as String),
-          )) {
-        throw const BootstrapFailure('invalid_response');
-      }
-      return report;
+      return verifiedReport(result.report);
     } finally {
       password.fillRange(0, password.length, 0);
       if (!identical(result, _prepared)) result?.clear();
+    }
+  }
+
+  static Map<String, dynamic> verifiedReport(Map<String, dynamic> report) {
+    for (final field in [
+      'accounts',
+      'categories',
+      'activeEvents',
+      'revisions',
+      'intents',
+      'deleted',
+      'candidates',
+      'sequence',
+    ]) {
+      if (report[field] is! int || (report[field] as int) < 0) {
+        throw const BootstrapFailure('invalid_response');
+      }
+    }
+    for (final field in ['netAssetsMinor', 'assetsMinor', 'liabilitiesMinor']) {
+      if (report[field] is! String ||
+          !RegExp(r'^-?(0|[1-9][0-9]*)$').hasMatch(report[field])) {
+        throw const BootstrapFailure('invalid_response');
+      }
+    }
+    final balances = report['balances'];
+    if (balances is! List ||
+        balances.length != (report['accounts'] as int).clamp(0, 8) ||
+        balances.any(
+          (row) =>
+              row is! Map ||
+              row['name'] is! String ||
+              row['minor'] is! String ||
+              !RegExp(r'^-?(0|[1-9][0-9]*)$').hasMatch(row['minor'] as String),
+        )) {
+      throw const BootstrapFailure('invalid_response');
+    }
+    return report;
+  }
+
+  Future<BootstrapResult> callForCandidate(
+    InternalLedger ledger,
+    Map<String, Object?> action,
+    Uint8List password, {
+    Uint8List? protection,
+  }) async {
+    final prepared = _prepared;
+    if (prepared == null) throw const BootstrapFailure('restore_stage_missing');
+    if (password.isEmpty || password.length > 1024) {
+      throw const BootstrapFailure('invalid_password');
+    }
+    final protectionLength = protection?.length ?? 0;
+    final input = Uint8List(protectionLength + 32 + password.length);
+    if (protection != null) input.setAll(0, protection);
+    input.setAll(protectionLength, prepared.secret);
+    input.setAll(protectionLength + 32, password);
+    try {
+      return await ledger.service.core({
+        ...action,
+        'input_directory': directory,
+        'stage': stage,
+        'ticket': prepared.report['ticket'],
+      }, input);
+    } finally {
+      input.fillRange(0, input.length, 0);
     }
   }
 

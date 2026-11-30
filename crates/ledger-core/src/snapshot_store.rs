@@ -7,7 +7,6 @@ use rusqlite::types::ValueRef;
 use serde::de::DeserializeOwned;
 use std::sync::atomic::AtomicBool;
 
-#[cfg(all(test, unix))]
 #[path = "materialized_store.rs"]
 pub(crate) mod materialized;
 #[cfg(test)]
@@ -189,9 +188,7 @@ fn check_columns(connection: &Connection, table: &str, cancel: &AtomicBool) -> R
         "csv_undo_tasks" => "id,import_task_id,request,state,total,next_ordinal,batch_size",
         "csv_undo_rows" => "undo_id,ordinal,record,row_id,intent,outcome",
         "csv_undo_batches" => "undo_id,first_ordinal,last_ordinal,deleted",
-        #[cfg(all(test, unix))]
         "archived_operations" | "archived_revisions" | "archived_events" => "id",
-        #[cfg(all(test, unix))]
         "materialization" => "id,target,stage,history,digest,history_digest",
         _ => return Err(corrupt()),
     };
