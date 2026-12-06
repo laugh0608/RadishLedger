@@ -413,7 +413,10 @@ fn restored_snapshot_rejects_unsettled_selection_and_preserves_the_legacy_layout
         )
         .unwrap();
         authenticated_backup(
-            materialized::capture(&store, &[], CANDIDATE_LIMITS, &flag(), |_| Ok(())).unwrap(),
+            materialized::capture(&store, &[], CANDIDATE_LIMITS, &flag(), |_| Ok(()))
+                .unwrap()
+                .into_writes()
+                .unwrap(),
         )
     };
     restore_store::test_sql(
@@ -593,4 +596,44 @@ fn authenticated_backup(
         panic!("expected a segmented backup");
     };
     backup
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[test]
+fn selected_csv_registration_rolls_back_if_complete_archive_exceeds_budget() {
+    let _kdf = crate::crypto::KDF_TESTS.lock().unwrap();
+    let fixture = Fixture::new(1, |store| {
+        store.add_account(&id(1), "cash", "合成现金").unwrap();
+        store.add_category(&id(5), "expense", "合成餐饮").unwrap();
+    });
+    let mut candidate = Candidate::new(&fixture.stage).unwrap();
+    fixture.materialize(&mut candidate);
+    let host = fixture.host(&candidate);
+    let selected = select(&host, &candidate);
+    let backup = authenticated_backup(snapshot(&host, &selected).unwrap());
+    let cancel = flag();
+    host.write(&selected, |store| {
+        let target = materialized::upgrade(store, &backup, &cancel, || Ok(()))?;
+        let text = format!("{HEADER}{ONE}");
+        let plan = prepare(store, text.as_bytes(), &mapping(), &cancel)?;
+        let save = |store: &mut Store, limits| {
+            store.save_csv_task_checked(&id(901), &plan, &[Decision::Import], 1, &cancel, |tx| {
+                Store::check_csv_archive(tx, limits, &cancel)
+            })
+        };
+        // 读取原始行的预算足够，但包含映射、固定身份和核对投影的完整 JSON 超限。
+        let tight = crate::archive_container::Limits {
+            collection_entries: 48,
+            ..CANDIDATE_LIMITS
+        };
+        assert_eq!(code(save(store, tight)), "archive_limit");
+        assert!(store.csv_tasks()?.is_empty());
+        assert_eq!(store.outbox_count()?, 0);
+        let task = save(store, CANDIDATE_LIMITS)?;
+        let rows = store.csv_task_rows(&target, &task.id)?;
+        assert_eq!(save(store, CANDIDATE_LIMITS)?, task);
+        assert_eq!(store.csv_task_rows(&target, &task.id)?, rows);
+        Ok(())
+    })
+    .unwrap();
 }

@@ -1490,3 +1490,6 @@ fn incomplete_bootstrap_and_confirmation_never_report_false_success() {
     }
     assert_eq!(directory.path().read_dir().unwrap().count(), 0);
 }
+
+#[path = "bootstrap/selected_csv_registration.rs"]
+mod selected_csv_registration;

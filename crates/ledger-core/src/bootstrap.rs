@@ -652,6 +652,15 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
     }
     let limit = match request.action {
         Action::InspectCsvInput { .. } => csv_import::MAX_INPUT_BYTES,
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        Action::SelectedLedger {
+            operation:
+                selected_ledger::Operation::CsvImport {
+                    operation:
+                        csv::import::Operation::Review { .. } | csv::import::Operation::Register { .. },
+                },
+            ..
+        } => MAX_INPUT_BYTES,
         Action::CsvImport {
             operation:
                 csv::import::Operation::Review { .. } | csv::import::Operation::Register { .. },
@@ -912,7 +921,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         if store.fixture_digest()?.is_some() {
             return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
         }
-        let mut report = operation.run(&mut store, input)?;
+        let mut report = operation.run(&mut store, input, None)?;
         report["vault"] = json!(b.vault);
         report["device"] = json!(b.device);
         report["ready"] = json!(true);

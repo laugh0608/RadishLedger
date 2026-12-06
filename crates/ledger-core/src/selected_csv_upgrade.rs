@@ -76,7 +76,8 @@ pub(crate) fn upgrade(
     }
     check_layout(&tx, layout == SELECTED_CSV_VERSION)?;
     let current =
-        restored_snapshot::read_capture(&tx, &months, CANDIDATE_LIMITS, cancel, |_| Ok(()))?;
+        restored_snapshot::read_capture(&tx, &months, CANDIDATE_LIMITS, cancel, |_| Ok(()))?
+            .into_writes()?;
     if Sha256::digest(current.encode(CANDIDATE_LIMITS, cancel)?) != expected {
         return Err(CoreError::new(
             "csv_upgrade_backup",

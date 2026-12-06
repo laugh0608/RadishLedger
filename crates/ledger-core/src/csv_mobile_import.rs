@@ -1,7 +1,11 @@
-//! 已解锁普通库的 CSV 登记、分批发布及冷启动查询。
+//! 已解锁账簿的 CSV 导入操作。已选恢复账簿在登记时另核对继承历史。
 use super::*;
-use crate::archive_container::CANDIDATE_LIMITS;
+use crate::archive_container::{
+    CANDIDATE_LIMITS,
+    restored::{RestoredContents, RestoredSegment},
+};
 use crate::csv_import::{Decision, Prepared};
+use crate::store::snapshot_store::materialized;
 use std::sync::atomic::AtomicBool;
 
 pub(crate) const MAX_PLAN_BYTES: usize = MAX_CHOICES_BYTES + 12 * 1024;
@@ -63,7 +67,12 @@ impl Operation {
         )
     }
 
-    pub(crate) fn run(&self, store: &mut Store, bytes: &[u8]) -> Result<Value> {
+    pub(crate) fn run(
+        &self,
+        store: &mut Store,
+        bytes: &[u8],
+        selected: Option<(&str, &str)>,
+    ) -> Result<Value> {
         let cancel = AtomicBool::new(false);
         match self {
             Self::Tasks { target, after } => {
@@ -129,15 +138,40 @@ impl Operation {
                     .map(|id| store.csv_task(target, id))
                     .collect::<Result<Vec<_>>>()?;
                 let display = project(&rows, true);
-                let evidence = serde_json::to_vec(&(
+                let inherited = if selected.is_some() {
+                    let data =
+                        materialized::capture(store, &[], CANDIDATE_LIMITS, &cancel, |_| Ok(()))?;
+                    match data {
+                        materialized::Captured::Writes(data) => {
+                            matching_inherited(&data, &rows.input_fingerprint)
+                        }
+                        materialized::Captured::Csv(data) => {
+                            matching_inherited(&data, &rows.input_fingerprint)
+                        }
+                    }
+                } else {
+                    Vec::new()
+                };
+                // 登记成功后同一任务会出现在查询结果中；其不可变计划由写事务再核对。
+                let other_tasks: Vec<_> = history
+                    .iter()
+                    .filter(|h| selected.is_none() || h.id != *task)
+                    .collect();
+                let plan_evidence = (
                     task,
                     target,
                     batch_size,
                     &rows.input_fingerprint,
                     &rows.mapping_fingerprint,
                     &display,
-                    &history,
-                ))
+                    &other_tasks,
+                );
+                let evidence = match selected {
+                    Some((candidate, selection)) => {
+                        serde_json::to_vec(&(candidate, selection, plan_evidence, &inherited))
+                    }
+                    None => serde_json::to_vec(&plan_evidence),
+                }
                 .map_err(|_| CoreError::new("encoding_error", "导入预览无法编码"))?;
                 if evidence.len() > 990 * 1024 {
                     return Err(CoreError::new("csv_plan_limit", "本次预览过大，请分开导入"));
@@ -172,13 +206,47 @@ impl Operation {
                     )?;
                     Ok(json!({"task":task}))
                 } else {
-                    Ok(
-                        json!({"csvPreview":display,"proof":fingerprint,"previousTasks":history,"target":target}),
-                    )
+                    let mut report = json!({"csvPreview":display,"proof":fingerprint,"previousTasks":history,"target":target});
+                    if selected.is_some() {
+                        report["inheritedTasks"] = json!(inherited);
+                        report["mappingFingerprint"] = json!(rows.mapping_fingerprint);
+                    }
+                    Ok(report)
                 }
             }
         }
     }
+}
+
+fn matching_inherited<R: RestoredSegment>(
+    data: &RestoredContents<R>,
+    fingerprint: &str,
+) -> Vec<Value> {
+    let mut tasks = Vec::new();
+    // 捕获的最后一段始终属于本机，本机任务由 previousTasks 单列。
+    for segment in data
+        .facts
+        .history
+        .iter()
+        .take(data.facts.history.len().saturating_sub(1))
+    {
+        if let Some(imports) = segment.view().imports {
+            for task in imports
+                .tasks
+                .iter()
+                .filter(|t| t.input_fingerprint == fingerprint)
+            {
+                let processed = (task.next_record > 1)
+                    .then(|| json!({"firstRecord":1,"lastRecord":task.next_record - 1}));
+                tasks.push(json!({
+                    "sourceTargetId":imports.source_target_id, "taskId":task.id, "state":task.state,
+                    "mapping":task.mapping, "mappingFingerprint":task.mapping_fingerprint,
+                    "total":task.total, "processedRange":processed
+                }));
+            }
+        }
+    }
+    tasks
 }
 
 fn stale() -> CoreError {

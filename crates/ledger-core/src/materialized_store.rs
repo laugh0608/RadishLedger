@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 mod restored_snapshot;
 #[cfg(all(test, unix))]
 pub(crate) use restored_snapshot::CapturePoint;
-pub(crate) use restored_snapshot::{capture, check_local_save};
+pub(crate) use restored_snapshot::{Captured, capture, check_csv_archive, check_local_save};
 #[path = "materialized_roundtrip.rs"]
 mod materialized_roundtrip;
 use materialized_roundtrip::check_segment_indexes;
@@ -22,7 +22,7 @@ mod selected_csv_upgrade;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) use selected_csv_upgrade::upgrade;
 
-const SELECTED_CSV_VERSION: i64 = 1008;
+pub(crate) const SELECTED_CSV_VERSION: i64 = 1008;
 const LEGACY_VERSION: i64 = 1002;
 const CAPTURE_VERSION: i64 = 1003;
 const RESTORED_VERSION: i64 = 1005;
@@ -103,8 +103,7 @@ fn has_history_digest(version: i64) -> bool {
     )
 }
 
-/// 当前布局只完成升级。归档必须对尚未支持捕获的活动任务显式报错。
-fn selected_csv_target(connection: &Connection) -> Result<String> {
+pub(crate) fn selected_csv_target(connection: &Connection) -> Result<String> {
     let id: String = connection
         .query_row(
             "SELECT target_id FROM csv_context WHERE id=1 AND length(CAST(target_id AS BLOB))=32",
@@ -115,9 +114,7 @@ fn selected_csv_target(connection: &Connection) -> Result<String> {
     valid_id(&id)?;
     let unexpected: bool = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM csv_context WHERE id!=1)
-             OR EXISTS(SELECT 1 FROM csv_tasks) OR EXISTS(SELECT 1 FROM csv_rows)
-             OR EXISTS(SELECT 1 FROM csv_batches)",
+            "SELECT EXISTS(SELECT 1 FROM csv_context WHERE id!=1)",
             [],
             |row| row.get(0),
         )

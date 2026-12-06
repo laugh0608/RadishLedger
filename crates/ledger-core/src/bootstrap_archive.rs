@@ -71,8 +71,8 @@ pub(super) fn prepare(
     write_sealed(&path, sealed)
 }
 
-pub(super) fn prepare_restored(
-    snapshot: RestoredContents,
+pub(super) fn prepare_restored<R: RestoredSegment>(
+    snapshot: RestoredContents<R>,
     directory: &Path,
     stage: &str,
     password: &[u8],
@@ -107,6 +107,9 @@ pub(super) fn verify(
             "下载目录回读的文件与本次归档不一致",
         ));
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    archive_container::host::open(&actual, password, CANDIDATE_LIMITS, &AtomicBool::new(false))?;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     archive_container::restored::open(
         &actual,
         password,
@@ -134,7 +137,7 @@ pub(super) fn roundtrip_report<R: RestoredSegment>(
     ticket: &Ticket,
 ) -> Value {
     let facts = &contents.facts;
-    report(
+    let mut result = report(
         &facts.ledger.accounts,
         facts.ledger.categories.len(),
         facts.ledger.revisions.len(),
@@ -146,7 +149,26 @@ pub(super) fn roundtrip_report<R: RestoredSegment>(
             .sum(),
         &contents.verification,
         ticket,
-    )
+    );
+    if R::VERSION == Version::RestoredCsv
+        && let Some(tail) = facts.history.last().and_then(|s| s.view().imports)
+    {
+        let tasks: Vec<_> = tail
+            .tasks
+            .iter()
+            .take(8)
+            .map(|task| {
+                json!({
+                    "id":task.id, "mappingFingerprint":task.mapping_fingerprint,
+                    "state":task.state, "nextRecord":task.next_record, "total":task.total
+                })
+            })
+            .collect();
+        result["lastSegmentCsv"] = json!({
+            "sourceTargetId":tail.source_target_id, "tasks":tail.tasks.len(), "rows":tail.rows.len(), "batches":tail.batches.len(), "taskSample":tasks
+        });
+    }
+    result
 }
 
 fn report(

@@ -2,7 +2,10 @@
 use super::restore_candidate::Registration;
 use super::{LedgerCommand, Point, Reply, archive, decode, encode, restore_selection};
 use crate::Result;
-use crate::archive_container::CANDIDATE_LIMITS;
+use crate::archive_container::{
+    CANDIDATE_LIMITS,
+    restored::{RestoredContents, RestoredSegment},
+};
 use crate::bootstrap_files as files;
 use crate::crypto::{self, Envelope, Secret};
 use crate::csv_import::mobile as csv;
@@ -26,6 +29,10 @@ pub enum Operation {
     CsvReferences,
     PreviewCsv {
         preview: csv::Request,
+    },
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    CsvImport {
+        operation: csv::import::Operation,
     },
     SaveLocal {
         command: LedgerCommand,
@@ -83,6 +90,26 @@ fn book_report(report: &mut Value, book: BookView, last_save: Option<bool>) {
     report["lastSaveCommitted"] = json!(last_save);
 }
 
+fn selected_report<R: RestoredSegment>(
+    data: &RestoredContents<R>,
+    ticket: &crate::restore_stage::Ticket,
+) -> Result<Value> {
+    let mut report = archive::roundtrip_report(data, ticket);
+    let (local, inherited) = data
+        .facts
+        .history
+        .split_last()
+        .ok_or_else(materialized::mismatch)?;
+    report["intents"] = json!(
+        inherited
+            .iter()
+            .map(|segment| segment.view().intents.len())
+            .sum::<usize>()
+    );
+    report["activeQueueCount"] = json!(local.view().intents.len());
+    Ok(report)
+}
+
 pub(super) fn inspect(
     directory: &Path,
     registration: &Registration,
@@ -99,19 +126,10 @@ pub(super) fn inspect(
             &AtomicBool::new(false),
             |_| Ok(()),
         )?;
-        let mut report = archive::roundtrip_report(&data, registration.ticket());
-        let (local, inherited) = data
-            .facts
-            .history
-            .split_last()
-            .ok_or_else(materialized::mismatch)?;
-        report["intents"] = json!(
-            inherited
-                .iter()
-                .map(|segment| segment.view().intents.len())
-                .sum::<usize>()
-        );
-        report["activeQueueCount"] = json!(local.view().intents.len());
+        let mut report = match data {
+            materialized::Captured::Writes(data) => selected_report(&data, registration.ticket())?,
+            materialized::Captured::Csv(data) => selected_report(&data, registration.ticket())?,
+        };
         report["candidate"] = json!(candidate);
         report["selection"] = json!(selection);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -166,7 +184,14 @@ pub(super) fn run(
                     )
                 })
             })?;
-        let digest = archive::prepare_restored(captured, directory, &stage, password)?;
+        let digest = match captured {
+            materialized::Captured::Writes(data) => {
+                archive::prepare_restored(data, directory, &stage, password)?
+            }
+            materialized::Captured::Csv(data) => {
+                archive::prepare_restored(data, directory, &stage, password)?
+            }
+        };
         return Ok(report(json!({"ready":true,"digest":digest})));
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -203,6 +228,38 @@ pub(super) fn run(
                     "csvTargetId": target
                 })))
             })
+        });
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Operation::CsvImport { operation } = &operation {
+        return restore_selection::with_selected(directory, candidate, selection, |registration| {
+            registration.with_store(
+                directory,
+                operation.credential(input)?,
+                matches!(operation, csv::import::Operation::Register { .. }),
+                |mut store| {
+                    if store.schema_version()? != materialized::SELECTED_CSV_VERSION {
+                        return Err(crate::CoreError::new(
+                            "unsupported_schema",
+                            "请先凭已核对的备份升级所选账簿",
+                        ));
+                    }
+                    if matches!(
+                        operation,
+                        csv::import::Operation::Publish { .. }
+                            | csv::import::Operation::Pause { .. }
+                    ) {
+                        return Err(crate::CoreError::new(
+                            "unsupported_csv_operation",
+                            "当前已选账簿仅支持预览、登记与查询导入任务",
+                        ));
+                    }
+                    let mut content =
+                        operation.run(&mut store, input, Some((candidate, selection)))?;
+                    content["ready"] = json!(true);
+                    Ok(report(content))
+                },
+            )
         });
     }
     if let Operation::PreviewCsv { preview } = &operation {
@@ -243,8 +300,8 @@ pub(super) fn run(
                     content
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                Operation::UpgradeCsvStorage { .. } => {
-                    unreachable!("upgrade input was already handled")
+                Operation::UpgradeCsvStorage { .. } | Operation::CsvImport { .. } => {
+                    unreachable!("selected CSV operation was already handled")
                 }
                 Operation::PrepareArchive { .. } | Operation::PreviewCsv { .. } => {
                     unreachable!("archive and CSV input was already handled")

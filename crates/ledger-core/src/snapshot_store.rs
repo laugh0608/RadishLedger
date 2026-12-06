@@ -365,20 +365,25 @@ fn imports(
             })
         },
     )?;
-    let sources = collect(
-        connection,
-        "SELECT namespace,source_id,payload,event_id,revision_id FROM csv_sources ORDER BY namespace,source_id",
-        budget,
-        |r, b| {
-            Ok(Source {
-                namespace: text(r, 0, b)?,
-                source_id: text(r, 1, b)?,
-                event: json(&text(r, 2, b)?)?,
-                event_id: text(r, 3, b)?,
-                revision_id: text(r, 4, b)?,
-            })
-        },
-    )?;
+    // 1008 在登记阶段只有继承来源，捕获者单独核对其完整索引。
+    let sources = if version == materialized::SELECTED_CSV_VERSION {
+        Vec::new()
+    } else {
+        collect(
+            connection,
+            "SELECT namespace,source_id,payload,event_id,revision_id FROM csv_sources ORDER BY namespace,source_id",
+            budget,
+            |r, b| {
+                Ok(Source {
+                    namespace: text(r, 0, b)?,
+                    source_id: text(r, 1, b)?,
+                    event: json(&text(r, 2, b)?)?,
+                    event_id: text(r, 3, b)?,
+                    revision_id: text(r, 4, b)?,
+                })
+            },
+        )?
+    };
     let batches = collect(
         connection,
         "SELECT task_id,first_record,last_record,imported,skipped FROM csv_batches ORDER BY task_id,first_record",

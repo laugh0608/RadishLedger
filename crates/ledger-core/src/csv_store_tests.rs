@@ -72,7 +72,7 @@ fn mobile_registration_rechecks_same_file_and_progress_before_writing() {
         input.extend(serde_json::to_vec(&payload).unwrap());
         serde_json::from_value::<Operation>(op)
             .unwrap()
-            .run(store, &input)
+            .run(store, &input, None)
     };
     let old = call(&mut store, 901, None, None, 0).unwrap();
     let review = call(&mut store, 900, None, None, 0).unwrap();
@@ -93,9 +93,9 @@ fn mobile_registration_rechecks_same_file_and_progress_before_writing() {
         task: id(900),
         first: 1,
     };
-    publish().run(&mut store, &[]).unwrap();
+    publish().run(&mut store, &[], None).unwrap();
     assert_eq!(
-        publish().run(&mut store, &[]).unwrap()["batch"]["replayed"],
+        publish().run(&mut store, &[], None).unwrap()["batch"]["replayed"],
         true
     );
     assert_eq!(

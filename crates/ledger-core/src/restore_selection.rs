@@ -331,7 +331,7 @@ impl Host<'_> {
         }
         let _target = self.lock_target(&active.target)?;
         let store = self.read_store(&active)?;
-        materialized::capture(&store, months, limits, cancel, observe)
+        materialized::capture(&store, months, limits, cancel, observe)?.into_writes()
     }
 
     fn confirm(&self, target: Target, cancel: &AtomicBool) -> Result<Confirmed> {

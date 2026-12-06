@@ -42,7 +42,7 @@ impl RestoredLedger {
             .inherited
             .into_iter()
             .map(|segment| {
-                map_restored(segment, |segment| RestoredWrites {
+                segment.map_restored(|segment| RestoredWrites {
                     sequence: segment.sequence,
                     intent_history: segment.intent_history,
                 })
@@ -50,23 +50,6 @@ impl RestoredLedger {
             .collect();
         let contents = RestoredContents::from_rows(self.ledger, history, months, cancel)?;
         restored::seal(contents, password, limits, cancel)
-    }
-}
-
-fn map_restored<R, T>(segment: Segment<R>, map: impl FnOnce(R) -> T) -> Segment<T> {
-    match segment {
-        Segment::Legacy {
-            source_schema,
-            sequence,
-            intent_history,
-            imports,
-        } => Segment::Legacy {
-            source_schema,
-            sequence,
-            intent_history,
-            imports,
-        },
-        Segment::Restored(tail) => Segment::Restored(map(tail)),
     }
 }
 
@@ -112,18 +95,7 @@ pub fn open(
         }
         Version::Restored => {
             let opened = restored::decode_body::<RestoredWrites>(&body, limits, cancel)?;
-            let history = opened
-                .facts
-                .history
-                .into_iter()
-                .map(|s| {
-                    map_restored(s, |tail| CsvSegment {
-                        sequence: tail.sequence,
-                        intent_history: tail.intent_history,
-                        imports: None,
-                    })
-                })
-                .collect();
+            let history = opened.facts.history.into_iter().map(Into::into).collect();
             (opened.facts.ledger, history, opened.verification)
         }
         Version::RestoredCsv => {

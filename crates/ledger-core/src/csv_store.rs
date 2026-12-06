@@ -29,6 +29,10 @@ fn target(connection: &Connection) -> Result<String> {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(db_error)?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if version == snapshot_store::materialized::SELECTED_CSV_VERSION {
+        return snapshot_store::materialized::selected_csv_target(connection);
+    }
     if !matches!(version, 2 | 3) {
         return Err(CoreError::new(
             "unsupported_schema",
@@ -440,6 +444,13 @@ impl Store {
         limits: crate::archive_container::Limits,
         cancel: &AtomicBool,
     ) -> Result<()> {
+        if tx
+            .pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))
+            .map_err(db_error)?
+            == snapshot_store::materialized::SELECTED_CSV_VERSION
+        {
+            return snapshot_store::materialized::check_csv_archive(tx, limits, cancel);
+        }
         let snapshot = Self::snapshot_in_transaction(
             tx,
             crate::logical_snapshot::Limits {

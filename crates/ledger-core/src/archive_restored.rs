@@ -114,7 +114,34 @@ pub(super) fn nullable_imports<'de, D: serde::Deserializer<'de>>(
     Option::deserialize(decoder)
 }
 
+impl From<History> for Segment<CsvSegment> {
+    fn from(segment: History) -> Self {
+        segment.map_restored(|tail| CsvSegment {
+            sequence: tail.sequence,
+            intent_history: tail.intent_history,
+            imports: None,
+        })
+    }
+}
+
 impl<R> Segment<R> {
+    pub(crate) fn map_restored<T>(self, map: impl FnOnce(R) -> T) -> Segment<T> {
+        match self {
+            Self::Legacy {
+                source_schema,
+                sequence,
+                intent_history,
+                imports,
+            } => Segment::Legacy {
+                source_schema,
+                sequence,
+                intent_history,
+                imports,
+            },
+            Self::Restored(tail) => Segment::Restored(map(tail)),
+        }
+    }
+
     pub(crate) fn view(&self) -> HistoryView<'_>
     where
         R: RestoredSegment,
