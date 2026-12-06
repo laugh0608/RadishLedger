@@ -16,7 +16,7 @@ pub(crate) mod tests;
 pub(crate) mod validate;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CapturePoint {
+pub(super) enum CapturePoint {
     Header,
     References,
     Revisions,
@@ -504,6 +504,19 @@ impl Store {
         limits: Limits,
         months: &[String],
         cancel: &AtomicBool,
+        observe: impl FnMut(CapturePoint) -> Result<()>,
+    ) -> Result<LogicalSnapshot> {
+        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
+        let snapshot = Self::snapshot_in_transaction(&tx, limits, months, cancel, observe)?;
+        tx.commit().map_err(db_error)?;
+        Ok(snapshot)
+    }
+
+    pub(super) fn snapshot_in_transaction(
+        tx: &Transaction<'_>,
+        limits: Limits,
+        months: &[String],
+        cancel: &AtomicBool,
         mut observe: impl FnMut(CapturePoint) -> Result<()>,
     ) -> Result<LogicalSnapshot> {
         cancelled(cancel)?;
@@ -517,7 +530,6 @@ impl Store {
             bytes: 0,
             cancel,
         };
-        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
         let version: i64 = tx
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(db_error)?;
@@ -528,9 +540,9 @@ impl Store {
             ));
         }
         budget.charge(8)?;
-        check_tables(&tx, version, cancel)?;
+        check_tables(tx, version, cancel)?;
         let metadata = collect(
-            &tx,
+            tx,
             "SELECT id,sequence FROM metadata ORDER BY id",
             &mut budget,
             |r, b| Ok((number(r, 0, b)?, number(r, 1, b)?)),
@@ -543,33 +555,33 @@ impl Store {
         }
         observe(CapturePoint::Header)?;
         let accounts = references(
-            &tx,
+            tx,
             "SELECT id,kind,name,archived FROM accounts ORDER BY id",
             &mut budget,
         )?;
         let categories = references(
-            &tx,
+            tx,
             "SELECT id,kind,name,archived FROM categories ORDER BY id",
             &mut budget,
         )?;
         observe(CapturePoint::References)?;
-        let revisions = revisions(&tx, &mut budget)?;
+        let revisions = revisions(tx, &mut budget)?;
         observe(CapturePoint::Revisions)?;
         let selected = selections(
-            &tx,
+            tx,
             "SELECT event_id,revision_id FROM selected ORDER BY event_id",
             &mut budget,
         )?;
         let candidates = selections(
-            &tx,
+            tx,
             "SELECT event_id,revision_id FROM candidates ORDER BY revision_id",
             &mut budget,
         )?;
         observe(CapturePoint::Selections)?;
-        let intent_history = intents(&tx, &mut budget)?;
+        let intent_history = intents(tx, &mut budget)?;
         observe(CapturePoint::Intents)?;
         let imports = if version >= 2 {
-            Some(imports(&tx, version, &mut budget)?)
+            Some(imports(tx, version, &mut budget)?)
         } else {
             None
         };
@@ -592,7 +604,6 @@ impl Store {
         let verification = validate::verify(&facts, months, cancel)?;
         observe(CapturePoint::BeforeFinish)?;
         cancelled(cancel)?;
-        tx.commit().map_err(db_error)?;
         Ok(LogicalSnapshot {
             contents: Contents {
                 facts,

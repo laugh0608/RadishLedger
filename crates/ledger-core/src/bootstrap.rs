@@ -64,6 +64,8 @@ pub enum Point {
     FixtureSaved,
     LocalSavePrepared,
     LocalSaveCommitted,
+    CsvUpgradePrepared,
+    CsvUpgradeCommitted,
     RestoreSwitchPending,
     RestoreSwitchPublished,
     SelectedSavePrepared,
@@ -124,6 +126,11 @@ pub enum Action {
     PreviewCsv {
         unlock: Unlock,
         preview: csv::Request,
+    },
+    UpgradeCsvStorage {
+        unlock: Unlock,
+        stage: String,
+        archive_bytes: usize,
     },
     PrepareArchive {
         unlock: Unlock,
@@ -390,17 +397,23 @@ impl Bootstrap {
             return Ok(self.local_report(false, None, None));
         }
         let read_only = Self::check_local_fixture(&store)?;
-        let last_save = if files.exists(SAVE_ATTEMPT)? {
-            let key = self.local_save_key(root)?;
-            let envelope = decode(&files.read(SAVE_ATTEMPT)?)?;
-            let receipt = crypto::unseal(key.as_ref(), &envelope, &self.aad("local-save", ""))?;
-            Some(store.local_save_committed(*receipt)?)
-        } else {
-            None
-        };
+        let last_save = self.last_local_save(files, root, &store)?;
         let mut report = self.local_report(true, Some(store.local_book()?), last_save);
         report["fixtureComplete"] = json!(read_only);
+        let (schema, target) = store.local_csv_storage()?;
+        report["schemaVersion"] = json!(schema);
+        report["csvTargetId"] = json!(target);
         Ok(report)
+    }
+
+    fn last_local_save(&self, files: &Files, root: &Secret, store: &Store) -> Result<Option<bool>> {
+        if !files.exists(SAVE_ATTEMPT)? {
+            return Ok(None);
+        }
+        let key = self.local_save_key(root)?;
+        let envelope = decode(&files.read(SAVE_ATTEMPT)?)?;
+        let receipt = crypto::unseal(key.as_ref(), &envelope, &self.aad("local-save", ""))?;
+        store.local_save_committed(*receipt).map(Some)
     }
 
     fn open_local_query(&self, files: &Files, root: &Secret) -> Result<Store> {
@@ -814,6 +827,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         | Action::Replay { unlock }
         | Action::PrepareProtection { unlock } => unlock,
         Action::PrepareArchive { unlock, .. }
+        | Action::UpgradeCsvStorage { unlock, .. }
         | Action::SaveLocal { unlock, .. }
         | Action::ReadEntries { unlock, .. }
         | Action::ReadMonth { unlock, .. }
@@ -844,7 +858,12 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         }
         _ => return Err(CoreError::new("invalid_action", "实验动作不可用")),
     };
-    if let Action::PrepareArchive {
+    if let Action::UpgradeCsvStorage {
+        stage,
+        archive_bytes,
+        ..
+    }
+    | Action::PrepareArchive {
         stage,
         archive_bytes,
         ..
@@ -852,6 +871,9 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
     {
         let (local, password) = archive::credentials(input, *archive_bytes)?;
         let root = b.root(&files, unlock, local)?;
+        if matches!(request.action, Action::UpgradeCsvStorage { .. }) {
+            return archive::upgrade_from_backup(&request, &b, &files, &root, stage, password);
+        }
         let store = b.open_local_query(&files, &root)?;
         let digest = archive::prepare(store, &request.directory, stage, password)?;
         return Ok(Reply::public(

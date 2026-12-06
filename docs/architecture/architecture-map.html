@@ -147,7 +147,7 @@ footer p { margin-top: 7px }
 </footer>
 <script type="application/json" id="map-data">
 {
-  "reviewed": "2026-11-30",
+  "reviewed": "2026-12-06",
   "states": {
     "部分接通": {"color":"#367397","meaning":"已实现其中一部分。节点说明给出可用范围与剩余工作。"},
     "范围完成": {"color":"#247260","meaning":"所列规格、决策或工程交付已有可核对的结果。"},
@@ -198,9 +198,9 @@ footer p { margin-top: 7px }
     {"id":"files","parent":"protection","title":"容器、锁屏与生命周期","status":"部分接通","stage":"M0-B/C","note":"模拟器有私有目录、权限、备份排除及新进程清理证据。iOS 真机锁屏文件保护和任务预览仍待验。","upstream":["pager"],"source":"../development/mobile-core-prototype.md#711-app-进程安全域与文件路径复验"},
     {"id":"rekey","parent":"protection","title":"撤销设备与密钥重建","status":"已有规格","stage":"R08 · M2–M3","note":"会话撤销阻断后续访问；解密能力泄露时需建立新密钥和新代次，并核对仍未同步的本地事实。","upstream":["sessions","envelope"],"source":"../privacy-threat-model.md#8-撤销与安全重建"},
     {"id":"portability","parent":"local","title":"数据交换与独立恢复","status":"部分接通","stage":"R09 / R10 · M0-E","note":"CSV 用于表格交换，认证归档保全可恢复的完整事实。恢复依次经过暂存、候选物化和活动选择。","upstream":["store","protection"],"source":"../data-portability.md"},
-    {"id":"csv","parent":"portability","title":"CSV 导入、导出与撤销","status":"部分接通","stage":"R09 · M0-E / M1","note":"Android 普通账簿的只读预览已有模拟器证据。宿主已验证持久批次与受限撤销，移动提交、撤销及完整导出仍待接通。","upstream":["semantics","posting"],"source":"../data-portability.md#1-通用-csv"},
+    {"id":"csv","parent":"portability","title":"CSV 导入、导出与撤销","status":"部分接通","stage":"R09 · M0-E / M1","note":"Android 普通账簿的只读预览已有模拟器证据。宿主已验证普通账簿受控升级、持久批次与受限撤销，移动提交、撤销及完整导出仍待接通。","upstream":["semantics","posting"],"source":"../data-portability.md#1-通用-csv"},
     {"id":"android-csv-preview","parent":"csv","title":"Android CSV 只读导入预览","status":"模拟器已验","stage":"受限 M1","note":"普通账簿的正常 release 使用系统文件选择器验证 A01 映射、逐行错误、来源提示与后台清理。已选恢复账簿的预览和过期选择拒绝有宿主进程证据。","upstream":["entry","ffi","csv-preview","android-switch"],"source":"../validation/portability-cases.md#516-android-csv-只读导入预览","code":"../../crates/ledger-core/src/csv_preview_mobile.rs"},
-    {"id":"android-csv-publish","parent":"csv","title":"Android CSV 持久导入接入","status":"已有规格","stage":"M0-E · 接入评审","note":"评审已核对活动身份、确认计划、原子发布与原身份恢复。普通库候选复用 schema 2 与 0.1 归档，恢复库发布依赖可跨代保全来源与任务历史的契约。","upstream":["android-csv-preview","csv-publish","selection","roundtrip"],"source":"../data-portability.md#13-android-csv-持久任务接入评审"},
+    {"id":"android-csv-publish","parent":"csv","title":"Android CSV 持久导入接入","status":"部分接通","stage":"M0-E / 受限 M1","note":"普通账簿的受控升级已在宿主验证备份核对、事务中断和原身份重开。移动确认、分批写入与续跑待接通，恢复库提交仍需跨代保全任务历史。","upstream":["android-csv-preview","csv-publish","selection","container","roundtrip"],"source":"../data-portability.md#13-android-csv-持久任务接入评审","code":"../../crates/ledger-core/src/csv_upgrade.rs"},
     {"id":"csv-preview","parent":"csv","title":"映射与只读预览","status":"宿主已验","stage":"E-CSV · M0-E","note":"有界解析、字段映射、逐行错误及来源重复提示已做只读验证；该切片限已有引用。","upstream":["accounts"],"source":"../validation/portability-cases.md#51-e-csv-输入预览候选","code":"../../crates/ledger-core/src/csv_input.rs"},
     {"id":"csv-publish","parent":"csv","title":"持久任务与批次发布","status":"宿主已验","stage":"E-CSV · M0-E","note":"确认后固定随机行身份。来源绑定、回执与事实原子提交，宿主验证取消、重开和强杀后重试。","upstream":["csv-preview","posting"],"source":"../validation/portability-cases.md#52-e-csv-持久任务与原子发布候选","code":"../../crates/ledger-core/src/csv_import.rs"},
     {"id":"csv-undo","parent":"csv","title":"受限撤销","status":"宿主已验","stage":"E07 · M0-E","note":"按确认集合复查修订、来源和候选后提交删除。当前实验限平坦交易，复杂关联与新引用仍待实现。","upstream":["csv-publish","revisions"],"source":"../validation/portability-cases.md#53-e-csv-受限撤销候选","code":"../../crates/ledger-core/src/csv_undo.rs"},

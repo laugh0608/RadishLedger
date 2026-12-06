@@ -91,6 +91,8 @@ const LEDGER_SCHEMA: &str = "
     CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id = 1), sequence INTEGER NOT NULL CHECK(typeof(sequence)='integer' AND sequence >= 0));
     INSERT INTO metadata VALUES (1, 0);";
 
+const BOOTSTRAP_SCHEMA: &str = "CREATE TABLE bootstrap_identity (id INTEGER PRIMARY KEY CHECK(id=1), vault TEXT NOT NULL, device TEXT NOT NULL); CREATE TABLE bootstrap_fixture (id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL);";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Write {
@@ -175,14 +177,17 @@ impl Store {
             return Err(CoreError::new("missing_database", "原账库文件不存在"));
         }
         let store = Self::connect(path, key, readonly)?;
-        let version: i64 = store
-            .connection
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(db_error)?;
+        let version = store.schema_version()?;
         if !matches!(version, 1..=3) {
             return Err(CoreError::new("unsupported_schema", "实验账库版本不兼容"));
         }
         Ok(store)
+    }
+
+    fn schema_version(&self) -> Result<i64> {
+        self.connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(db_error)
     }
 
     fn connect(path: &Path, key: &DbKey, readonly: bool) -> Result<Self> {
@@ -226,7 +231,7 @@ impl Store {
     }
 
     fn insert_bootstrap(tx: &Transaction<'_>, vault: &str, device: &str) -> Result<()> {
-        tx.execute_batch("CREATE TABLE bootstrap_identity (id INTEGER PRIMARY KEY CHECK(id=1), vault TEXT NOT NULL, device TEXT NOT NULL); CREATE TABLE bootstrap_fixture (id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL);").map_err(db_error)?;
+        tx.execute_batch(BOOTSTRAP_SCHEMA).map_err(db_error)?;
         tx.execute(
             "INSERT INTO bootstrap_identity VALUES (1, ?1, ?2)",
             params![vault, device],
@@ -236,8 +241,11 @@ impl Store {
     }
 
     pub(crate) fn verify_bootstrap(&self, vault: &str, device: &str) -> Result<()> {
-        let identity: (String, String) = self
-            .connection
+        Self::verify_bootstrap_on(&self.connection, vault, device)
+    }
+
+    fn verify_bootstrap_on(connection: &Connection, vault: &str, device: &str) -> Result<()> {
+        let identity: (String, String) = connection
             .query_row(
                 "SELECT vault, device FROM bootstrap_identity WHERE id=1",
                 [],

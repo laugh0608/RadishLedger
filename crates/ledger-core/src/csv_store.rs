@@ -180,15 +180,7 @@ pub(super) fn read_task(connection: &Connection, id: &str) -> Result<Task> {
     })
 }
 
-impl Store {
-    /// 仅新建 v2 隔离实验库；不升级 / 替换既有 v1，失败保留已创建文件供核对。
-    pub fn create_csv_experiment(path: &Path, key: &DbKey) -> Result<Self> {
-        let mut store = Self::create(path, key)?;
-        let tx = store
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        tx.execute_batch("CREATE TABLE csv_context (id INTEGER PRIMARY KEY CHECK(id=1), target_id TEXT NOT NULL UNIQUE);
+const TASK_SCHEMA: &str = "CREATE TABLE csv_context (id INTEGER PRIMARY KEY CHECK(id=1), target_id TEXT NOT NULL UNIQUE);
             CREATE TABLE csv_tasks (id TEXT PRIMARY KEY, target_id TEXT NOT NULL, profile TEXT NOT NULL,
                 input BLOB NOT NULL, input_fingerprint TEXT NOT NULL, mapping_fingerprint TEXT NOT NULL,
                 request TEXT NOT NULL, namespace TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('ready','cancelled','complete')),
@@ -198,14 +190,31 @@ impl Store {
                 row_id TEXT NOT NULL UNIQUE, source_id TEXT, intent TEXT, outcome TEXT NOT NULL CHECK(outcome IN ('pending','imported','skipped')),
                 PRIMARY KEY(task_id,record));
             CREATE TABLE csv_batches (task_id TEXT NOT NULL REFERENCES csv_tasks(id), first_record INTEGER NOT NULL,
-                last_record INTEGER NOT NULL, imported INTEGER NOT NULL, skipped INTEGER NOT NULL, PRIMARY KEY(task_id,first_record));
-            PRAGMA user_version=2;").map_err(db_error)?;
-        tx.execute_batch(SOURCE_SCHEMA).map_err(db_error)?;
-        tx.execute(
-            "INSERT INTO csv_context VALUES(1,?1)",
-            [crate::random_id()?],
-        )
+                last_record INTEGER NOT NULL, imported INTEGER NOT NULL, skipped INTEGER NOT NULL, PRIMARY KEY(task_id,first_record));";
+
+fn install_csv_schema(tx: &Transaction<'_>) -> Result<String> {
+    tx.execute_batch(TASK_SCHEMA).map_err(db_error)?;
+    tx.execute_batch(SOURCE_SCHEMA).map_err(db_error)?;
+    let id = crate::random_id()?;
+    tx.execute("INSERT INTO csv_context VALUES(1,?1)", [&id])
         .map_err(db_error)?;
+    tx.pragma_update(None, "user_version", 2)
+        .map_err(db_error)?;
+    Ok(id)
+}
+
+#[path = "csv_upgrade.rs"]
+mod upgrade;
+
+impl Store {
+    /// 仅新建 v2 隔离实验库；不升级 / 替换既有 v1，失败保留已创建文件供核对。
+    pub fn create_csv_experiment(path: &Path, key: &DbKey) -> Result<Self> {
+        let mut store = Self::create(path, key)?;
+        let tx = store
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        install_csv_schema(&tx)?;
         tx.commit().map_err(db_error)?;
         Ok(store)
     }

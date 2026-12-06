@@ -1,7 +1,8 @@
 //! Android 内部归档交接。暂存中只出现密文，回读材料由下载提供方重新打开后写入。
-use super::Reply;
+use super::{Bootstrap, Files, Point, Reply, Request, point};
 use crate::archive_container::{self, CANDIDATE_LIMITS, SealedArchive, restored::RestoredContents};
 use crate::bootstrap_files::{self, io_error};
+use crate::crypto::Secret;
 use crate::logical_snapshot;
 use crate::restore_stage::{Task, Ticket};
 use crate::store::DbKey;
@@ -177,6 +178,45 @@ pub(super) fn restore_input(parent: &Path) -> Result<Vec<u8>> {
         &parent.join("source.rla"),
         archive_container::MAX_SEALED_BYTES,
     )
+}
+
+/// 用已保存归档核对升级前事实。选择锁与账簿锁由普通账簿入口持有至回执返回。
+pub(super) fn upgrade_from_backup(
+    request: &Request,
+    bootstrap: &Bootstrap,
+    files: &Files,
+    root: &Secret,
+    stage: &str,
+    password: &[u8],
+) -> Result<Reply> {
+    if !bootstrap.ready(files, root)? {
+        return Err(CoreError::new(
+            "recovery_unconfirmed",
+            "先确认恢复材料，再升级账簿",
+        ));
+    }
+    let cancel = AtomicBool::new(false);
+    let input = restore_input(&stage_path(&request.directory, stage)?)?;
+    let backup = archive_container::open(&input, password, CANDIDATE_LIMITS, &cancel)?;
+    drop(input);
+    let mut store = bootstrap.open(files, root, true)?;
+    bootstrap.last_local_save(files, root, &store)?;
+    let target = store.upgrade_csv_storage(
+        &bootstrap.vault,
+        &bootstrap.device,
+        &backup,
+        &cancel,
+        || point(files, Point::CsvUpgradePrepared, request.pause_at),
+    )?;
+    point(files, Point::CsvUpgradeCommitted, request.pause_at).map_err(|error| CoreError {
+        code: "csv_upgrade_committed",
+        message: "原账簿已升到版本 2，请重新解锁核对导入目标",
+        ..error
+    })?;
+    Ok(Reply::public(
+        json!({"vault":bootstrap.vault,"device":bootstrap.device,
+        "ready":true,"schemaVersion":2,"csvTargetId":target}),
+    ))
 }
 
 pub(super) fn prepare_restore(directory: &Path, stage: &str, password: &[u8]) -> Result<Reply> {

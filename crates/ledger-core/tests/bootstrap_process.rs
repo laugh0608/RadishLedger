@@ -1,10 +1,12 @@
 use radishledger_core::crypto;
 use serde_json::{Value, json};
-use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Child;
 use zeroize::Zeroizing;
+
+#[path = "bootstrap/worker.rs"]
+mod worker;
+use worker::{finish, spawn_request, wait_at_marker};
 
 fn start(directory: &Path, run: &str, action: Value, pause: Option<&str>, secret: &[u8]) -> Child {
     start_request(directory, run, action, pause, None, secret)
@@ -43,54 +45,6 @@ fn start_request_with_worker(
     )
 }
 
-fn spawn_request(worker: &Path, request: Value, secret: &[u8]) -> Child {
-    let metadata = serde_json::to_vec(&request).unwrap();
-    let mut child = Command::new(worker)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    stdin
-        .write_all(&(metadata.len() as u32).to_be_bytes())
-        .unwrap();
-    stdin
-        .write_all(&(secret.len() as u32).to_be_bytes())
-        .unwrap();
-    stdin.write_all(&metadata).unwrap();
-    stdin.write_all(secret).unwrap();
-    child
-}
-fn finish(mut child: Child) -> (Value, Zeroizing<Vec<u8>>) {
-    let deadline = Instant::now() + Duration::from_secs(40);
-    // 输出有界（本切片 < 8 KiB），先有界等待；超时只终止本函数创建的 PID。
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() > deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("bootstrap worker exceeded deadline");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut output = Zeroizing::new(Vec::new());
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .take(32768)
-        .read_to_end(&mut output)
-        .unwrap();
-    assert!(child.wait().unwrap().success());
-    assert!(output.len() >= 8);
-    let metadata_len = u32::from_be_bytes(output[..4].try_into().unwrap()) as usize;
-    let secret_len = u32::from_be_bytes(output[4..8].try_into().unwrap()) as usize;
-    assert!(
-        metadata_len <= 16384 && secret_len <= 128 && output.len() == 8 + metadata_len + secret_len
-    );
-    let value = serde_json::from_slice(&output[8..8 + metadata_len]).unwrap();
-    (value, Zeroizing::new(output[8 + metadata_len..].to_vec()))
-}
 fn call(directory: &Path, run: &str, action: Value, secret: &[u8]) -> (Value, Zeroizing<Vec<u8>>) {
     finish(start(directory, run, action, None, secret))
 }
@@ -313,6 +267,14 @@ fn restore_candidate_reopens_a11_under_the_same_identity_across_processes() {
             local,
         ))
     };
+    let upgrade_original = || {
+        finish(spawn_request(
+            Path::new(env!("CARGO_BIN_EXE_m0-bootstrap-worker")),
+            json!({"abi":1,"directory":directory,"run":active_run,"expected_identity":identity,
+                "action":{"kind":"upgradeCsvStorage","unlock":"password","stage":"archive-export","archive_bytes":password.len()}}),
+            &[local.as_slice(), password.as_slice()].concat(),
+        )).0
+    };
     let candidate_and_old = Zeroizing::new([&platform_key[..], local.as_slice()].concat());
     let preview = || {
         ok(active(
@@ -354,6 +316,7 @@ fn restore_candidate_reopens_a11_under_the_same_identity_across_processes() {
     std::fs::rename(&registration, &saved_registration).unwrap();
     assert_eq!(locate()["state"], "pendingOriginalSwitch");
     assert_eq!(writer(category).0["error"]["code"], "selection_uncertain");
+    assert_eq!(upgrade_original()["error"]["code"], "selection_uncertain");
     let resolve = json!({"kind":"resolveOriginalRestoreSwitch","selection":locate()["selection"],"original_unlock":"password"});
     assert_eq!(
         active(resolve.clone(), b"wrong").0["error"]["code"],
@@ -394,6 +357,7 @@ fn restore_candidate_reopens_a11_under_the_same_identity_across_processes() {
     assert_eq!(verified["activeQueueCount"], 0);
     assert_eq!(verified["candidate"], *candidate);
     assert_eq!(locate()["state"], "selectedRestore");
+    assert_eq!(upgrade_original()["error"]["code"], "selection_stale");
     assert_eq!(ok(active(open.clone(), &platform_key)).0, verified);
     let account = verified["book"]["accounts"]
         .as_array()
@@ -623,28 +587,13 @@ fn kill_at(directory: &Path, run: &str, child: Child, point: &str) {
 }
 
 fn kill_at_marker(marker: &Path, mut child: Child, point: &str) {
-    let deadline = Instant::now() + Duration::from_secs(35);
-    loop {
-        if let Ok(bytes) = std::fs::read(marker)
-            && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
-            && value["pid"] == child.id()
-            && value["point"] == point
-        {
-            break;
-        }
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("worker exited before fault marker: {status}");
-        }
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("fault marker timeout");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_at_marker(marker, &mut child, point);
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
 }
+
+#[path = "bootstrap/csv_upgrade.rs"]
+mod csv_upgrade;
 
 #[test]
 fn local_book_reopens_receipts_transactions_and_balances_across_processes() {
