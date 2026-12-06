@@ -442,7 +442,7 @@ API 35 arm64 / 16 KiB 正常 release 从空活动槽运行。取消预览后主�
 
 ### 5.21 已选账簿登记与首次发布前恢复
 
-以下为 12 月 6 日在 `e6827db` 之上的工作区验收。该提交已含升级实现，首个任务登记与跨进程用例在收工时仍待提交。
+12 月 6 日在宿主完成以下验收。登记实现与跨进程用例随 `4d164ad` 提交。
 
 | 宿主操作 | 预期与核对 |
 | --- | --- |
@@ -452,7 +452,7 @@ API 35 arm64 / 16 KiB 正常 release 从空活动槽运行。取消预览后主�
 | 首批发布前输出、回读认证并解封 `0.3` | 首段仍有原回执。恢复段序号为零，保留三条待处理行和逐行决定，只有第 2 行有拟提交意图。本段来源、回执和已提交意图均为空。日常记账试图占用第 2 行的待处理事件身份时被拒绝，重开后账簿与任务报告一致 |
 | 用另一空目录和独立保护材料物化，回收暂存目录后在新进程重开 | 仍为同一候选。尾段导入目标、任务 ID、映射指纹、待处理起点和三行计数一致，回执数与活动队列数均为零。净资产仍为 −101 分 |
 
-跨进程用例为工作区中的 `crates/ledger-core/tests/bootstrap/selected_csv_registration.rs`，预算回滚用例与已选库捕获测试同处一组。[捕获测试所在文件](../../crates/ledger-core/src/restored_snapshot_tests.rs) · [登记契约](../data-portability.md#417-已选账簿登记与再次归档)
+[宿主跨进程用例](../../crates/ledger-core/tests/bootstrap/selected_csv_registration.rs) · [预算回滚用例](../../crates/ledger-core/src/restored_snapshot_tests.rs) · [登记契约](../data-portability.md#417-已选账簿登记与再次归档)
 
 ## 6. 规格复核与验收对应
 

@@ -175,7 +175,7 @@ Unix 父测试实际调度 11 个准备点和 7 个放弃 / 清理点的子进�
 
 `cargo test --locked --offline -p radishledger-core selected_csv_upgrade` 覆盖已选库的来源校验、取消、事务强停、重开及再次归档。实际旧版兼容须另将 `M0_PREVIOUS_SELECTED_WORKER` 指向升级前构建并独立保存的宿主 worker，再运行 `cargo test --locked --offline -p radishledger-core --test bootstrap_process selected_csv_upgrade_previous_worker_refuses_new_layout -- --ignored`。用例会让旧程序先写入旧布局，再尝试读写新布局。目标为合成临时目录。[已选库升级验收](../docs/validation/portability-cases.md#520-已选恢复账簿受控升级)
 
-在含首个任务登记实现和用例的工作区，`cargo test --locked --offline -p radishledger-core selected_csv_regist` 应运行一项核心测试和一项跨进程测试，覆盖已选账簿任务登记、重试、预算回滚，以及首批发布前的归档回读与独立恢复。测试使用临时 SQLCipher 库和宿主 worker。[登记与独立恢复验收](../docs/validation/portability-cases.md#521-已选账簿登记与首次发布前恢复)
+`cargo test --locked --offline -p radishledger-core selected_csv_regist` 运行一项核心测试和一项跨进程测试，覆盖已选账簿任务登记、重试、预算回滚，以及首批发布前的归档回读与独立恢复。测试使用临时 SQLCipher 库和宿主 worker。[登记与独立恢复验收](../docs/validation/portability-cases.md#521-已选账簿登记与首次发布前恢复)
 
 ### M0-E 新建归档文件
 
