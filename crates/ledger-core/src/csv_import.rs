@@ -432,7 +432,8 @@ pub enum TaskState {
     Complete,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Task {
     pub id: String,
     pub target_id: String,
@@ -444,7 +445,8 @@ pub struct Task {
     pub skipped: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Batch {
     pub first_record: usize,
     pub last_record: usize,

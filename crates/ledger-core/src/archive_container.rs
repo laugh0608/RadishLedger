@@ -458,6 +458,23 @@ fn seal_with(
     limits.validate()?;
     cancelled(cancel)?;
     crypto::validate_password(password)?;
+    let (payload, m) = checked_snapshot_payload(snapshot, limits, cancel)?;
+    seal_payload(
+        Version::Legacy,
+        &payload,
+        &m,
+        password,
+        cancel,
+        entropy,
+        observe,
+    )
+}
+
+pub(crate) fn checked_snapshot_payload(
+    snapshot: &LogicalSnapshot,
+    limits: Limits,
+    cancel: &AtomicBool,
+) -> Result<(Zeroizing<Vec<u8>>, [u8; MANIFEST])> {
     let payload = Zeroizing::new(snapshot.encode(limits.payload_bytes, cancel).map_err(
         |error| {
             if error.code == "snapshot_limit" {
@@ -469,15 +486,7 @@ fn seal_with(
     )?);
     json::scan(&payload, limits, cancel)?;
     let m = manifest(&snapshot.contents().facts, &payload, limits)?;
-    seal_payload(
-        Version::Legacy,
-        &payload,
-        &m,
-        password,
-        cancel,
-        entropy,
-        observe,
-    )
+    Ok((payload, m))
 }
 
 fn seal_payload(

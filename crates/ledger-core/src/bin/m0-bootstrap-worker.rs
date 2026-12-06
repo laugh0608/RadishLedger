@@ -11,7 +11,7 @@ fn main() {
             .map_err(|_| CoreError::new("transport_error", "实验管道头不完整"))?;
         let metadata_len = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
         let secret_len = u32::from_be_bytes(header[4..].try_into().unwrap()) as usize;
-        if metadata_len == 0 || metadata_len > 4096 || secret_len > 1104 {
+        if metadata_len == 0 || metadata_len > 4096 || secret_len > bootstrap::MAX_INPUT_BYTES {
             return Err(CoreError::new("invalid_argument", "实验输入过长"));
         }
         let mut metadata = vec![0; metadata_len];

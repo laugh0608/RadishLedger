@@ -248,6 +248,18 @@ impl Store {
         batch_size: usize,
         cancelled: &AtomicBool,
     ) -> Result<Task> {
+        self.save_csv_task_checked(id, plan, decisions, batch_size, cancelled, |_| Ok(()))
+    }
+
+    pub(crate) fn save_csv_task_checked(
+        &mut self,
+        id: &str,
+        plan: &Prepared,
+        decisions: &[Decision],
+        batch_size: usize,
+        cancelled: &AtomicBool,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Task> {
         valid_id(id)?;
         check_cancelled(cancelled)?;
         if decisions.len() != plan.preview.rows.len() || !(1..=MAX_BATCH).contains(&batch_size) {
@@ -368,6 +380,7 @@ impl Store {
         }
         check_cancelled(cancelled)?;
         let task = read_task(&tx, id)?;
+        check(&tx)?;
         tx.commit().map_err(db_error)?;
         Ok(task)
     }
@@ -378,6 +391,62 @@ impl Store {
         let task = read_task(&tx, id)?;
         tx.commit().map_err(db_error)?;
         Ok(task)
+    }
+
+    pub(crate) fn csv_tasks_page(
+        &self,
+        target_id: &str,
+        after: Option<&str>,
+    ) -> Result<(Vec<Task>, bool)> {
+        if let Some(id) = after {
+            valid_id(id)?;
+        }
+        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
+        check_target(&tx, target_id)?;
+        let mut ids = tx
+            .prepare("SELECT id FROM csv_tasks WHERE id > ?1 ORDER BY id LIMIT 21")
+            .map_err(db_error)?
+            .query_map([after.unwrap_or("")], |r| r.get::<_, String>(0))
+            .map_err(db_error)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_error)?;
+        let more = ids.len() > 20;
+        ids.truncate(20);
+        let tasks = ids
+            .iter()
+            .map(|id| read_task(&tx, id))
+            .collect::<Result<_>>()?;
+        tx.commit().map_err(db_error)?;
+        Ok((tasks, more))
+    }
+
+    pub(crate) fn csv_data_version(connection: &Connection) -> Result<i64> {
+        connection
+            .pragma_query_value(None, "data_version", |r| r.get(0))
+            .map_err(db_error)
+    }
+
+    pub(crate) fn csv_observation(&self) -> Result<i64> {
+        Self::csv_data_version(&self.connection)
+    }
+
+    pub(crate) fn check_csv_archive(
+        tx: &Transaction<'_>,
+        limits: crate::archive_container::Limits,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let snapshot = Self::snapshot_in_transaction(
+            tx,
+            crate::logical_snapshot::Limits {
+                rows: crate::logical_snapshot::MAX_ROWS,
+                bytes: crate::logical_snapshot::MAX_BYTES,
+            },
+            &[],
+            cancel,
+            |_| Ok(()),
+        )?;
+        crate::archive_container::checked_snapshot_payload(&snapshot, limits, cancel)?;
+        Ok(())
     }
 
     /// 列出任务是恢复入口，不自动继续任何任务。
@@ -429,6 +498,16 @@ impl Store {
 
     /// cancel=true 停止后续批次；false 为显式恢复。已完成事实不撤回。
     pub fn set_csv_cancelled(&mut self, target_id: &str, id: &str, cancel: bool) -> Result<Task> {
+        self.set_csv_cancelled_checked(target_id, id, cancel, |_| Ok(()))
+    }
+
+    pub(crate) fn set_csv_cancelled_checked(
+        &mut self,
+        target_id: &str,
+        id: &str,
+        cancel: bool,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Task> {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -443,6 +522,7 @@ impl Store {
             .map_err(db_error)?;
         }
         let task = read_task(&tx, id)?;
+        check(&tx)?;
         tx.commit().map_err(db_error)?;
         Ok(task)
     }
@@ -454,16 +534,54 @@ impl Store {
         first_record: usize,
         cancelled: &AtomicBool,
     ) -> Result<Batch> {
-        self.publish_csv_observed(target_id, id, first_record, cancelled, |_| Ok(()))
+        self.publish_csv_checked(
+            target_id,
+            id,
+            first_record,
+            cancelled,
+            |_| Ok(()),
+            |_| Ok(()),
+        )
     }
 
+    pub(crate) fn publish_archivable_csv_batch(
+        &mut self,
+        target: &str,
+        task: &str,
+        first: usize,
+        limits: crate::archive_container::Limits,
+        cancel: &AtomicBool,
+    ) -> Result<Batch> {
+        self.publish_csv_checked(
+            target,
+            task,
+            first,
+            cancel,
+            |_| Ok(()),
+            |tx| Self::check_csv_archive(tx, limits, cancel),
+        )
+    }
+
+    #[cfg(test)]
     pub(super) fn publish_csv_observed(
         &mut self,
         target_id: &str,
         id: &str,
         first_record: usize,
         cancelled: &AtomicBool,
+        observe: impl FnMut(ImportPoint) -> Result<()>,
+    ) -> Result<Batch> {
+        self.publish_csv_checked(target_id, id, first_record, cancelled, observe, |_| Ok(()))
+    }
+
+    fn publish_csv_checked(
+        &mut self,
+        target_id: &str,
+        id: &str,
+        first_record: usize,
+        cancelled: &AtomicBool,
         mut observe: impl FnMut(ImportPoint) -> Result<()>,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<Batch> {
         if !(1..=1000).contains(&first_record) {
             return Err(CoreError::new("csv_batch_order", "批次起点超出输入边界"));
@@ -580,6 +698,7 @@ impl Store {
             ],
         )
         .map_err(db_error)?;
+        check(&tx)?;
         observe(ImportPoint::BeforeCommit)?;
         check_cancelled(cancelled)?;
         tx.commit().map_err(db_error)?;

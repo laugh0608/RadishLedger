@@ -158,10 +158,12 @@ class LocalBookPanel extends StatefulWidget {
     required this.readMonth,
     required this.export,
     required this.openCsvPreview,
+    this.openCsvImport,
   });
 
   final SaveArchive export;
   final VoidCallback openCsvPreview;
+  final VoidCallback? openCsvImport;
   final LocalBook book;
   final LedgerUnlock unlock;
   final TextEditingController credential;
@@ -551,6 +553,11 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
       onPressed: widget.busy ? null : widget.openCsvPreview,
       child: const Text('预览 CSV 导入'),
     ),
+    if (!book.readOnly && widget.openCsvImport != null)
+      OutlinedButton(
+        onPressed: widget.busy ? null : widget.openCsvImport,
+        child: const Text('CSV 导入任务'),
+      ),
     Text('账户余额', style: Theme.of(context).textTheme.titleMedium),
     if (book._accounts.isEmpty) const Text('请先建立账户并确认期初金额。'),
     for (final MapEntry(:key, :value) in book._accounts.entries)

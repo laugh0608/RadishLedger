@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'src/bootstrap.dart';
 import 'src/csv_preview_page.dart';
+import 'src/csv_tasks_page.dart';
 import 'src/internal_ledger.dart';
 import 'src/local_book.dart';
 import 'src/monthly_summary.dart';
@@ -408,6 +409,17 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                           MonthlySummary.fromReport(report, month, sequence),
                     );
                     return summary;
+                  },
+                  openCsvImport: () async {
+                    final original = location!;
+                    _lock();
+                    await Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            CsvTasksPage(ledger: ledger, location: original),
+                      ),
+                    );
+                    if (mounted) await _load();
                   },
                   openCsvPreview: () => _openCsvPreview(ledger, location!),
                   export: (name, password) async {

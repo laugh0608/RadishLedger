@@ -22,7 +22,7 @@ mod restore_selection;
 mod selected_ledger;
 
 const SAVE_ATTEMPT: &str = "save-attempt.json";
-pub const MAX_INPUT_BYTES: usize = csv_import::MAX_INPUT_BYTES + csv::MAX_CHOICES_BYTES + 1024;
+pub const MAX_INPUT_BYTES: usize = csv_import::MAX_INPUT_BYTES + csv::import::MAX_PLAN_BYTES + 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,8 +127,13 @@ pub enum Action {
         unlock: Unlock,
         preview: csv::Request,
     },
+    CsvImport {
+        unlock: Unlock,
+        operation: csv::import::Operation,
+    },
     UpgradeCsvStorage {
         unlock: Unlock,
+        input_directory: Option<PathBuf>,
         stage: String,
         archive_bytes: usize,
     },
@@ -647,7 +652,12 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
     }
     let limit = match request.action {
         Action::InspectCsvInput { .. } => csv_import::MAX_INPUT_BYTES,
-        Action::PreviewCsv { .. }
+        Action::CsvImport {
+            operation:
+                csv::import::Operation::Review { .. } | csv::import::Operation::Register { .. },
+            ..
+        }
+        | Action::PreviewCsv { .. }
         | Action::SelectedLedger {
             operation: selected_ledger::Operation::PreviewCsv { .. },
             ..
@@ -831,6 +841,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         | Action::SaveLocal { unlock, .. }
         | Action::ReadEntries { unlock, .. }
         | Action::ReadMonth { unlock, .. }
+        | Action::CsvImport { unlock, .. }
         | Action::CsvReferences { unlock }
         | Action::PreviewCsv { unlock, .. } => {
             if request.expected_identity.is_none() || matches!(unlock, Unlock::System) {
@@ -871,14 +882,41 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
     {
         let (local, password) = archive::credentials(input, *archive_bytes)?;
         let root = b.root(&files, unlock, local)?;
-        if matches!(request.action, Action::UpgradeCsvStorage { .. }) {
-            return archive::upgrade_from_backup(&request, &b, &files, &root, stage, password);
+        if let Action::UpgradeCsvStorage {
+            input_directory, ..
+        } = &request.action
+        {
+            let source = input_directory.as_deref().unwrap_or(&request.directory);
+            return archive::upgrade_from_backup(
+                source,
+                request.pause_at,
+                &b,
+                &files,
+                &root,
+                stage,
+                password,
+            );
         }
         let store = b.open_local_query(&files, &root)?;
         let digest = archive::prepare(store, &request.directory, stage, password)?;
         return Ok(Reply::public(
             json!({"vault":b.vault,"device":b.device,"ready":true,"digest":digest}),
         ));
+    }
+    if let Action::CsvImport { operation, .. } = &request.action {
+        let root = b.root(&files, unlock, operation.credential(input)?)?;
+        if !b.ready(&files, &root)? {
+            return Err(CoreError::new("recovery_unconfirmed", "请先确认恢复材料"));
+        }
+        let mut store = b.open(&files, &root, operation.writable())?;
+        if store.fixture_digest()?.is_some() {
+            return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
+        }
+        let mut report = operation.run(&mut store, input)?;
+        report["vault"] = json!(b.vault);
+        report["device"] = json!(b.device);
+        report["ready"] = json!(true);
+        return Ok(Reply::public(report));
     }
     if let Action::PreviewCsv { preview, .. } = &request.action {
         let input = preview.split(input)?;

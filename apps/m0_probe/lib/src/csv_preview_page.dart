@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -47,8 +48,10 @@ class CsvPreviewPage extends StatefulWidget {
     super.key,
     required this.ledger,
     required this.location,
+    this.importTarget,
   });
 
+  final String? importTarget;
   final InternalLedger ledger;
   final InternalLedgerLocation location;
 
@@ -59,6 +62,13 @@ class CsvPreviewPage extends StatefulWidget {
 class _CsvPreviewPageState extends State<CsvPreviewPage>
     with WidgetsBindingObserver {
   final _credential = TextEditingController();
+  final _namespace = TextEditingController();
+  final _batch = TextEditingController(text: '50');
+  String? _task;
+  String? _proof;
+  List<String?> _decisions = [];
+  List<Map<String, dynamic>> _previous = [];
+  bool get _importing => widget.importTarget != null;
   _Step _step = _Step.file;
   LedgerUnlock _unlock = LedgerUnlock.password;
   Uint8List? _file;
@@ -106,6 +116,8 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
     WidgetsBinding.instance.removeObserver(this);
     _clear();
     _credential.dispose();
+    _namespace.dispose();
+    _batch.dispose();
     super.dispose();
   }
 
@@ -120,6 +132,11 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
     _credential.clear();
     _file?.fillRange(0, _file!.length, 0);
     _file = null;
+    _namespace.clear();
+    _proof = null;
+    _task = null;
+    _decisions = [];
+    _previous = [];
     _columns = null;
     _fields = [];
     _bindings = [];
@@ -133,7 +150,9 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
 
   void _stop() {
     _clear();
-    setState(() => _message = '已清除本次预览。');
+    setState(
+      () => _message = _importing ? '预览已清除。如果刚确认登记，请返回导入任务核对结果。' : '已清除本次预览。',
+    );
   }
 
   Future<void> _cancelAuthentication() async {
@@ -170,7 +189,9 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
               'stale_csv_preview',
             }.contains(error.code)) {
           _clear();
-          _message = '活动账簿或账务已有变化。请返回账簿重新解锁。';
+          _message = _importing
+              ? '账簿、来源或任务已有变化。请返回导入任务重新解锁，核对原任务进度。'
+              : '活动账簿或账务已有变化。请返回账簿重新解锁。';
         } else if (error is BootstrapFailure) {
           _message = switch (error.code) {
             'authentication_failed' ||
@@ -349,19 +370,28 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
     }
   });
 
-  Future<void> _preview() => _run((epoch) async {
+  Future<void> _preview({bool register = false}) => _run((epoch) async {
     final credential = await _authenticate(epoch);
     try {
       _requireCurrent(epoch);
       final file = _file!;
+      final mapping = <String, Object?>{
+        'hasHeader': _header,
+        'fields': _fields,
+        'kinds': _bindings[0].selected,
+        'accounts': _bindings[1].selected,
+        'categories': _bindings[2].selected,
+      };
       final choices = utf8.encode(
-        jsonEncode({
-          'hasHeader': _header,
-          'fields': _fields,
-          'kinds': _bindings[0].selected,
-          'accounts': _bindings[1].selected,
-          'categories': _bindings[2].selected,
-        }),
+        jsonEncode(
+          _importing
+              ? {
+                  'choices': mapping,
+                  'namespace': _namespace.text,
+                  if (register) 'decisions': _decisions,
+                }
+              : mapping,
+        ),
       );
       final input = Uint8List(credential.length + file.length + choices.length)
         ..setAll(0, credential)
@@ -375,7 +405,25 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
           'file_bytes': file.length,
         };
         final selection = _selection;
-        final report = selection == null
+        if (_importing && !register) {
+          final random = Random.secure();
+          _task = List.generate(
+            16,
+            (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+          ).join();
+        }
+        final report = _importing
+            ? await _report(
+                _ledger.csvImport(widget.location.identity!, _unlock, {
+                  'kind': register ? 'register' : 'review',
+                  'preview': request,
+                  'task': _task,
+                  'target': widget.importTarget,
+                  'batch_size': int.parse(_batch.text),
+                  if (register) 'proof': _proof,
+                }, input),
+              )
+            : selection == null
             ? await _report(
                 _ledger.previewCsv(
                   widget.location.identity!,
@@ -390,11 +438,28 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
                 input,
               );
         _requireCurrent(epoch);
+        if (register) {
+          final task = report['task'] as Map;
+          if (task['targetId'] != widget.importTarget || task['id'] != _task) {
+            throw const BootstrapFailure('invalid_response');
+          }
+          if (mounted) Navigator.of(context).pop(_task);
+          return;
+        }
+        if (_importing) {
+          if (report['target'] != widget.importTarget ||
+              report['proof'] is! String) {
+            throw const BootstrapFailure('invalid_response');
+          }
+          _proof = report['proof'] as String;
+          _previous = List<Map<String, dynamic>>.from(report['previousTasks']);
+        }
         final preview = report['csvPreview'] as Map;
         if (preview['sequence'] != request['sequence']) {
           throw const BootstrapFailure('invalid_response');
         }
         _rows = List<Map<String, dynamic>>.from(preview['rows']);
+        _decisions = List.filled(_rows.length, null);
         _step = _Step.result;
       } finally {
         input.fillRange(0, input.length, 0);
@@ -486,6 +551,7 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
     final source = switch (row['source']) {
       'repeated' => '文件内重复，首条是第 ${row['firstRecord']} 条',
       'conflict' => '文件内来源 ID 冲突',
+      'imported' => '该来源已导入，需跳过',
       _ => null,
     };
     return Padding(
@@ -510,7 +576,24 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
                 '${options[1][event['accountId']] ?? '账户不可用'} · ${options[2][event['categoryId']] ?? '分类不可用'}',
               ),
           ],
+          if (_importing && row['sourceId'] != null)
+            Text("来源 ID · ${row['sourceId']}"),
+          if (_importing && (row['note'] as String? ?? '').isNotEmpty)
+            Text("备注 · ${row['note']}"),
           if (source != null) Text(source),
+          if (_importing) ...[
+            const SizedBox(height: 12),
+            _choice(
+              '第 ${row['record']} 条决定',
+              _decisions[(row['record'] as int) - 1],
+              {
+                if (errors.isEmpty && row['source'] != 'imported')
+                  'import': '导入',
+                'skip': '跳过',
+              },
+              (value) => _decisions[(row['record'] as int) - 1] = value,
+            ),
+          ],
           for (final error in errors)
             Text(
               error['message'] as String,
@@ -549,12 +632,47 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
           '共 ${_rows.length} 条，${_rows.where((row) => (row['errors'] as List).isNotEmpty).length} 条有错误。预览未写入账簿。',
         ),
       },
+      if (_step == _Step.result && _importing) ...[
+        SelectableText('本次任务 $_task'),
+        Text('来源：${_namespace.text} · 每批 ${_batch.text} 条'),
+        for (final task in _previous)
+          Text(
+            '此文件已有任务 ${task['id']}，已导入 ${task['imported']}，已跳过 ${task['skipped']}，共 ${task['total']} 条。已处理范围为前 ${(task['nextRecord'] as int) - 1} 条。',
+          ),
+        TextButton(
+          onPressed: _busy
+              ? null
+              : () => setState(() {
+                  _decisions = [
+                    for (final row in _rows)
+                      if ((row['errors'] as List).isEmpty &&
+                          row['source'] != 'imported' &&
+                          (row['source'] != 'repeated' ||
+                              row['firstRecord'] == row['record']))
+                        'import'
+                      else
+                        'skip',
+                  ];
+                }),
+          child: const Text('选中可导入的首条记录，其余跳过'),
+        ),
+        Text(
+          '已选导入 ${_decisions.where((d) => d == 'import').length} 条，跳过 ${_decisions.where((d) => d == 'skip').length} 条。',
+        ),
+        if (!_decisions.contains(null))
+          ..._authentication('确认并登记任务', () => _preview(register: true)),
+      ],
       if (_step == _Step.result)
         OutlinedButton(
-          onPressed: () => setState(() {
-            _rows = [];
-            _step = _Step.bindings;
-          }),
+          onPressed: _busy
+              ? null
+              : () => setState(() {
+                  _proof = null;
+                  _decisions = [];
+                  _previous = [];
+                  _rows = [];
+                  _step = _Step.bindings;
+                }),
           child: const Text('返回映射'),
         ),
     ];
@@ -594,7 +712,34 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
         editColumns,
       ],
       _Step.bindings => <Widget>[
-        ..._authentication('生成只读预览', _preview),
+        if (_importing) ...[
+          TextField(
+            controller: _namespace,
+            enabled: !_busy,
+            autocorrect: false,
+            onChanged: (_) => setState(() {}),
+            decoration: const InputDecoration(
+              labelText: '来源命名空间',
+              helperText: '同一来源使用同一标识，如 bank-a，仅限字母、数字、点、横线或下划线。',
+              helperMaxLines: 3,
+            ),
+          ),
+          TextField(
+            controller: _batch,
+            enabled: !_busy,
+            keyboardType: TextInputType.number,
+            onChanged: (_) => setState(() {}),
+            decoration: const InputDecoration(labelText: '每批条数（1–100）'),
+          ),
+        ],
+        if (!_importing ||
+            (RegExp(r'^[a-zA-Z0-9._-]{1,128}$').hasMatch(_namespace.text) &&
+                (int.tryParse(_batch.text) ?? 0) >= 1 &&
+                (int.tryParse(_batch.text) ?? 101) <= 100))
+          ..._authentication(
+            _importing ? '核对导入计划' : '生成只读预览',
+            () => _preview(),
+          ),
         editColumns,
       ],
       _Step.result => <Widget>[],
@@ -606,7 +751,7 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
       _ => 0,
     };
     return Scaffold(
-      appBar: AppBar(title: const Text('CSV 导入预览')),
+      appBar: AppBar(title: Text(_importing ? '新建 CSV 导入任务' : 'CSV 导入预览')),
       body: SafeArea(
         child: ListView.builder(
           key: ValueKey(_step),

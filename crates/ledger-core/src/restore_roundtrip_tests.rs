@@ -112,6 +112,103 @@ fn reseal(host: &Host<'_>, selected: &Selection) -> SealedArchive {
 }
 
 #[test]
+fn a01_csv_rearchives_sources_and_receipts_without_reactivating_outbox() {
+    use crate::csv_import::test_support::{ACCOUNTING, FIXTURE, normalize, seed_a01_openings};
+    use serde_json::Value;
+    let _kdf = crate::crypto::KDF_TESTS.lock().unwrap();
+    let csv: Value = serde_json::from_str(FIXTURE).unwrap();
+    let accounting: Value = serde_json::from_str(ACCOUNTING).unwrap();
+    let a01 = &accounting["cases"][0];
+    let bytes = csv["a01Input"].as_str().unwrap().as_bytes();
+    let fixture = Fixture::new(2, |store| {
+        for (n, kind) in [(1, "cash"), (2, "bank"), (3, "credit_card")] {
+            store.add_account(&id(n), kind, "合成账户").unwrap();
+        }
+        for (n, kind) in [(4, "income"), (5, "expense"), (6, "expense")] {
+            store.add_category(&id(n), kind, "合成分类").unwrap();
+        }
+        seed_a01_openings(store, a01);
+        let plan = prepare(store, bytes, &mapping(), &flag()).unwrap();
+        let task = store
+            .save_csv_task_checked(&id(900), &plan, &[Decision::Import; 6], 3, &flag(), |tx| {
+                Store::check_csv_archive(tx, CANDIDATE_LIMITS, &flag())
+            })
+            .unwrap();
+        for first in [1, 4] {
+            store
+                .publish_archivable_csv_batch(
+                    &task.target_id,
+                    &task.id,
+                    first,
+                    CANDIDATE_LIMITS,
+                    &flag(),
+                )
+                .unwrap();
+        }
+    });
+    let verify = |store: &Store| {
+        assert_eq!(store.outbox_count().unwrap(), 0);
+        assert_eq!(store.sequence().unwrap(), 0);
+        let preview = materialized::preview(store, bytes, &mapping(), &flag()).unwrap();
+        assert_eq!(preview.rows.len(), 6);
+        for row in &preview.rows {
+            assert!(matches!(
+                row.source_match,
+                SourceMatch::PreviouslyImported { .. }
+            ));
+        }
+    };
+    let expected_imports =
+        serde_json::to_value(&fixture.snapshot.contents().facts.imports).unwrap();
+    assert_eq!(expected_imports["sources"].as_array().unwrap().len(), 6);
+    assert_eq!(expected_imports["batches"].as_array().unwrap().len(), 2);
+    let archive = {
+        let blank = BlankHost::new();
+        let stage = Task::new(fixture.archive.as_bytes()).unwrap();
+        stage
+            .prepare(
+                blank.root(),
+                fixture.archive.as_bytes(),
+                PASSWORD,
+                CANDIDATE_LIMITS,
+                &flag(),
+            )
+            .unwrap();
+        let input = StageInput {
+            task: &stage,
+            parent: blank.root(),
+            archive: fixture.archive.as_bytes(),
+            password: PASSWORD,
+        };
+        let mut candidate = Candidate::new(&stage).unwrap();
+        candidate
+            .prepare(&input, blank.root(), CANDIDATE_LIMITS, &flag(), |_| Ok(()))
+            .unwrap();
+        let host = blank.host(&candidate);
+        let selected = select(&host, &candidate);
+        verify(&host.read_store(&selected).unwrap());
+        reseal(&host, &selected)
+    };
+    let blank = BlankHost::new();
+    let (candidate, selected, ready) = blank.restore(&archive);
+    assert_eq!(ready.facts.history.len(), 2);
+    let tail = ready.facts.history[1].view();
+    assert_eq!(tail.sequence, 0);
+    assert!(tail.intents.is_empty() && tail.imports.is_none());
+    let history = ready.facts.history[0].view();
+    assert_eq!(history.intents.len(), 9);
+    assert_eq!(
+        serde_json::to_value(history.imports).unwrap(),
+        expected_imports
+    );
+    let projection = normalize(serde_json::to_value(&ready.verification.projection).unwrap());
+    for (key, value) in projection.as_object().unwrap() {
+        assert_eq!(value, &a01["steps"][6]["expected"][key], "{key}");
+    }
+    verify(&blank.host(&candidate).read_store(&selected).unwrap());
+}
+
+#[test]
 fn restore_roundtrip_preserves_history_and_csv_across_independent_generations() {
     let _kdf = crate::crypto::KDF_TESTS.lock().unwrap();
     let first = new_write(id(1));

@@ -49,26 +49,109 @@ fn counts(store: &Store) -> (u32, u32, u32, u32, i64) {
 }
 
 #[test]
+fn mobile_registration_rechecks_same_file_and_progress_before_writing() {
+    use crate::csv_import::mobile::import::Operation;
+    use serde_json::json;
+    let (_dir, _key, mut store) = database_v2();
+    let text = HEADER.to_owned() + ONE;
+    let target = plan(&store, &text).target_id;
+    let choices = json!({"namespace":"source-A","choices":{"hasHeader":true,
+        "fields":["kind","amount","date","currency","account","category","fromAccount","toAccount","sourceId","note"],
+        "kinds":["expense"],"accounts":[id(1)],"categories":[id(5)]}});
+    let call = |store: &mut Store, task, proof: Option<&str>, decisions: Option<Value>, seq| {
+        let mut op = json!({"kind":"review","target":target,"task":id(task),"batch_size":1,
+            "preview":{"sequence":seq,"credential_bytes":1,"file_bytes":text.len()}});
+        let mut payload = choices.clone();
+        if let Some(proof) = proof {
+            op["kind"] = json!("register");
+            op["proof"] = json!(proof);
+            payload["decisions"] = decisions.unwrap();
+        }
+        let mut input = vec![0u8];
+        input.extend_from_slice(text.as_bytes());
+        input.extend(serde_json::to_vec(&payload).unwrap());
+        serde_json::from_value::<Operation>(op)
+            .unwrap()
+            .run(store, &input)
+    };
+    let old = call(&mut store, 901, None, None, 0).unwrap();
+    let review = call(&mut store, 900, None, None, 0).unwrap();
+    let import = || Some(json!(["import"]));
+    let registered = call(&mut store, 900, review["proof"].as_str(), import(), 0).unwrap();
+    assert_eq!(registered["task"]["nextRecord"], 1);
+    assert_eq!(counts(&store), (0, 0, 0, 0, 0));
+    assert_eq!(
+        call(&mut store, 901, old["proof"].as_str(), import(), 0)
+            .unwrap_err()
+            .code,
+        "stale_csv_preview"
+    );
+    let review = call(&mut store, 901, None, None, 0).unwrap();
+    assert_eq!(review["previousTasks"][0]["id"], id(900));
+    let publish = || Operation::Publish {
+        target: target.clone(),
+        task: id(900),
+        first: 1,
+    };
+    publish().run(&mut store, &[]).unwrap();
+    assert_eq!(
+        publish().run(&mut store, &[]).unwrap()["batch"]["replayed"],
+        true
+    );
+    assert_eq!(
+        call(&mut store, 901, review["proof"].as_str(), import(), 0)
+            .unwrap_err()
+            .code,
+        "stale_csv_preview"
+    );
+    let latest = call(&mut store, 901, None, None, 1).unwrap();
+    assert_eq!(latest["csvPreview"]["rows"][0]["source"], "imported");
+    assert!(call(&mut store, 901, latest["proof"].as_str(), import(), 1).is_err());
+    assert_eq!(counts(&store), (1, 1, 1, 1, 1));
+}
+
+#[test]
+fn archivable_csv_rolls_back_at_the_cumulative_record_limit() {
+    use crate::archive_container::{CANDIDATE_LIMITS, Limits};
+    let (_dir, _key, mut store) = database_v2();
+    let plan = plan(&store, &(HEADER.to_owned() + ONE));
+    let budget = |records| Limits {
+        records,
+        ..CANDIDATE_LIMITS
+    };
+    let cancel = no_cancel();
+    // 六个引用，加任务与行刚好八条。再发布将增记修订、选中修订、意图、来源和回执。
+    let mut register = |records| {
+        store.save_csv_task_checked(&id(900), &plan, &[Decision::Import], 1, &cancel, |tx| {
+            Store::check_csv_archive(tx, budget(records), &cancel)
+        })
+    };
+    assert_eq!(register(7).unwrap_err().code, "archive_limit");
+    let task = register(8).unwrap();
+    assert_eq!(store.csv_tasks().unwrap().len(), 1);
+    assert_eq!(counts(&store), (0, 0, 0, 0, 0));
+    assert_eq!(
+        store
+            .publish_archivable_csv_batch(&task.target_id, &task.id, 1, budget(12), &cancel)
+            .unwrap_err()
+            .code,
+        "archive_limit"
+    );
+    assert_eq!(counts(&store), (0, 0, 0, 0, 0));
+    assert_eq!(store.csv_task(&task.target_id, &task.id).unwrap(), task);
+    store
+        .publish_archivable_csv_batch(&task.target_id, &task.id, 1, budget(13), &cancel)
+        .unwrap();
+    assert_eq!(counts(&store), (1, 1, 1, 1, 1));
+}
+
+#[test]
 fn a01_batches_preserve_notes_and_match_independent_projection_after_reopen() {
     let (directory, key, mut store) = database_v2();
     let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
     let accounting: Value = serde_json::from_str(ACCOUNTING).unwrap();
     let a01 = &accounting["cases"][0];
-    for (n, step) in a01["openingEvents"].as_array().unwrap().iter().enumerate() {
-        store
-            .commit(&Write {
-                operation_id: id(100 + n),
-                event_id: id(200 + n),
-                revision_id: id(300 + n),
-                previous_revision_id: None,
-                event: Some(event_from_step(step, true)),
-                expected_sequence: None,
-                observed_balance_minor: None,
-                target_balance_minor: None,
-                resolve_candidates: BTreeSet::new(),
-            })
-            .unwrap();
-    }
+    seed_a01_openings(&mut store, a01);
     let task = save(&mut store, fixture["a01Input"].as_str().unwrap(), 900, 3);
     let rows = store.csv_task_rows(&task.target_id, &task.id).unwrap();
     assert_eq!(counts(&store), (3, 3, 0, 0, 3));

@@ -286,6 +286,8 @@ void main() {
     expect(selected.state, InternalLedgerState.selectedRestore);
     expect(selected.selection!.candidate, ready.id);
     expect(find.text('已解锁并核对活动账簿'), findsNothing);
+    // 切换成功时会替换路由，转场结束后返回按钮才唯一。
+    await tester.pumpAndSettle();
     await tester.pageBack();
     await _until(tester, () => find.text('打开恢复后的活动账簿').evaluate().isNotEmpty);
 

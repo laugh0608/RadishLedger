@@ -1,5 +1,5 @@
 //! Android 内部归档交接。暂存中只出现密文，回读材料由下载提供方重新打开后写入。
-use super::{Bootstrap, Files, Point, Reply, Request, point};
+use super::{Bootstrap, Files, Point, Reply, point};
 use crate::archive_container::{self, CANDIDATE_LIMITS, SealedArchive, restored::RestoredContents};
 use crate::bootstrap_files::{self, io_error};
 use crate::crypto::Secret;
@@ -182,7 +182,8 @@ pub(super) fn restore_input(parent: &Path) -> Result<Vec<u8>> {
 
 /// 用已保存归档核对升级前事实。选择锁与账簿锁由普通账簿入口持有至回执返回。
 pub(super) fn upgrade_from_backup(
-    request: &Request,
+    directory: &Path,
+    pause: Option<Point>,
     bootstrap: &Bootstrap,
     files: &Files,
     root: &Secret,
@@ -196,7 +197,7 @@ pub(super) fn upgrade_from_backup(
         ));
     }
     let cancel = AtomicBool::new(false);
-    let input = restore_input(&stage_path(&request.directory, stage)?)?;
+    let input = restore_input(&stage_path(directory, stage)?)?;
     let backup = archive_container::open(&input, password, CANDIDATE_LIMITS, &cancel)?;
     drop(input);
     let mut store = bootstrap.open(files, root, true)?;
@@ -206,9 +207,9 @@ pub(super) fn upgrade_from_backup(
         &bootstrap.device,
         &backup,
         &cancel,
-        || point(files, Point::CsvUpgradePrepared, request.pause_at),
+        || point(files, Point::CsvUpgradePrepared, pause),
     )?;
-    point(files, Point::CsvUpgradeCommitted, request.pause_at).map_err(|error| CoreError {
+    point(files, Point::CsvUpgradeCommitted, pause).map_err(|error| CoreError {
         code: "csv_upgrade_committed",
         message: "原账簿已升到版本 2，请重新解锁核对导入目标",
         ..error

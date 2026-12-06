@@ -236,6 +236,36 @@ class InternalLedger {
     expected,
   );
 
+  Future<BootstrapResult> csvImport(
+    LedgerIdentity expected,
+    LedgerUnlock unlock,
+    Map<String, Object?> operation,
+    Uint8List input,
+  ) => _authenticated(
+    {'kind': 'csvImport', 'unlock': unlock.name, 'operation': operation},
+    input,
+    expected,
+  );
+
+  Future<BootstrapResult> upgradeCsv(
+    LedgerIdentity expected,
+    LedgerUnlock unlock,
+    String directory,
+    String stage,
+    int passwordBytes,
+    Uint8List input,
+  ) => _authenticated(
+    {
+      'kind': 'upgradeCsvStorage',
+      'unlock': unlock.name,
+      'input_directory': directory,
+      'stage': stage,
+      'archive_bytes': passwordBytes,
+    },
+    input,
+    expected,
+  );
+
   Future<BootstrapResult> csvReferences(
     LedgerIdentity expected,
     LedgerUnlock unlock,

@@ -26,6 +26,14 @@ pub(crate) struct Input<'a> {
 
 impl Request {
     pub(crate) fn split<'a>(&self, input: &'a [u8]) -> Result<Input<'a>> {
+        self.split_with_limit(input, MAX_CHOICES_BYTES)
+    }
+
+    pub(crate) fn split_with_limit<'a>(
+        &self,
+        input: &'a [u8],
+        choices_limit: usize,
+    ) -> Result<Input<'a>> {
         let malformed = || CoreError::new("csv_input", "CSV 预览材料长度无效");
         let (credential, remainder) = input
             .split_at_checked(self.credential_bytes)
@@ -35,7 +43,7 @@ impl Request {
             .ok_or_else(malformed)?;
         if !(1..=1024).contains(&credential.len())
             || bytes.len() > super::MAX_INPUT_BYTES
-            || !(1..=MAX_CHOICES_BYTES).contains(&choices.len())
+            || !(1..=choices_limit).contains(&choices.len())
         {
             return Err(malformed());
         }
@@ -126,16 +134,13 @@ fn bind<T>(names: BTreeSet<&str>, options: Vec<Option<T>>) -> Result<BTreeMap<St
         .collect())
 }
 
-pub(crate) fn preview(store: &Store, input: Input<'_>) -> Result<Value> {
-    let choices: Choices = serde_json::from_slice(input.choices)
-        .map_err(|_| CoreError::new("csv_mapping", "CSV 映射材料无效"))?;
+fn mapped_input(
+    bytes: &[u8],
+    choices: Choices,
+    namespace: String,
+) -> Result<(Mapping, super::input::Input)> {
     let mut check = || Ok(());
-    let parsed = parse_input(
-        input.bytes,
-        choices.has_header,
-        Some(&choices.fields),
-        &mut check,
-    )?;
+    let parsed = parse_input(bytes, choices.has_header, Some(&choices.fields), &mut check)?;
     let labels = labels(
         &parsed.records[usize::from(choices.has_header)..],
         &choices.fields,
@@ -143,31 +148,55 @@ pub(crate) fn preview(store: &Store, input: Input<'_>) -> Result<Value> {
     let mapping = Mapping {
         has_header: choices.has_header,
         fields: choices.fields,
-        source_namespace: "android-preview".into(),
+        source_namespace: namespace,
         kinds: bind(labels.kinds, choices.kinds)?,
         accounts: bind(labels.accounts, choices.accounts)?,
         categories: bind(labels.categories, choices.categories)?,
     };
     mapping.validate()?;
-    let preview = preview_parsed(store, input.bytes, &mapping, parsed, &mut check)?;
+    Ok((mapping, parsed))
+}
+
+pub(crate) fn preview(store: &Store, input: Input<'_>) -> Result<Value> {
+    let choices: Choices = serde_json::from_slice(input.choices)
+        .map_err(|_| CoreError::new("csv_mapping", "CSV 映射材料无效"))?;
+    let (mapping, parsed) = mapped_input(input.bytes, choices, "android-preview".into())?;
+    let preview = preview_parsed(store, input.bytes, &mapping, parsed, &mut || Ok(()))?;
     if preview.observed_sequence != input.sequence {
         return Err(CoreError::new(
             "stale_csv_preview",
             "预览期间账务已变化，请重新核对活动账簿",
         ));
     }
+    Ok(project(&preview, false))
+}
+
+fn project(preview: &super::Preview, for_import: bool) -> Value {
     let rows: Vec<_> = preview
         .rows
-        .into_iter()
+        .iter()
         .map(|row| {
-            let (source, first) = match row.source_match {
+            let (source, first) = match &row.source_match {
                 SourceMatch::RepeatedInFile { first_record } => ("repeated", Some(first_record)),
                 SourceMatch::ConflictingInFile => ("conflict", None),
+                SourceMatch::PreviouslyImported { .. } => ("imported", None),
                 _ => ("none", None),
             };
-            json!({"record":row.record,"event":row.candidate.map(|candidate| candidate.event),
-            "errors":row.errors,"source":source,"firstRecord":first})
+            let mut report = json!({"record":row.record,"event":row.candidate.as_ref().map(|candidate| &candidate.event),
+                "errors":row.errors,"source":source,"firstRecord":first});
+            if for_import {
+                report["note"] = json!(row.candidate.as_ref().map(|c| &c.note));
+                report["sourceId"] = json!(row.source_id);
+                if let SourceMatch::PreviouslyImported {event_id,revision_id} = &row.source_match {
+                    report["originalEvent"] = json!(event_id);
+                    report["originalRevision"] = json!(revision_id);
+                }
+            }
+            report
         })
         .collect();
-    Ok(json!({"sequence":preview.observed_sequence,"profile":preview.profile,"rows":rows}))
+    json!({"sequence":preview.observed_sequence,"profile":preview.profile,"rows":rows})
 }
+
+#[path = "csv_mobile_import.rs"]
+pub(crate) mod import;
