@@ -141,6 +141,25 @@ fn restored_archive_matches_independent_nonempty_go_vector_and_preserves_legacy_
 }
 
 #[test]
+fn restored_archive_old_readers_reject_minor_three_before_kdf() {
+    let vector = Vector::new();
+    // 只替换公开头的 minor，验证既有读者的预检；此输入不是新版本的认证向量。
+    let mut input = vector.archive.clone();
+    input[10..12].copy_from_slice(&3_u16.to_be_bytes());
+    for ceiling in [Version::Legacy, Version::Restored] {
+        let result = open_payload(
+            &input,
+            vector.password(),
+            CANDIDATE_LIMITS,
+            &vector.cancel,
+            ceiling,
+            &mut |_| panic!("unsupported version reached the KDF"),
+        );
+        assert_eq!(error(result), "unsupported_archive");
+    }
+}
+
+#[test]
 fn restored_archive_distinguishes_authentication_from_authenticated_manifest_rejection() {
     let _guard = crypto::KDF_TESTS.lock().unwrap();
     let vector = Vector::new();
@@ -165,7 +184,7 @@ fn restored_archive_distinguishes_authentication_from_authenticated_manifest_rej
         "archive_unlock_failed"
     );
     let expected = unhex(&vector.output["output"]["manifestHex"]);
-    for (offset, new_value) in [(11, 1), (15, 3), (27, 2)] {
+    for (offset, new_value) in [(11, 1), (11, 3), (15, 3), (27, 2)] {
         let mut manifest: [u8; MANIFEST] = expected.clone().try_into().unwrap();
         manifest[offset] = new_value;
         let sealed = seal_payload(
