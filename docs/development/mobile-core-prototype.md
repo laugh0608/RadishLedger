@@ -20,13 +20,13 @@ probe 使用真实 SQLCipher 事务：每次保存前在 outbox 插入点以测�
 
 基础入口是固定合成材料的接入实验，账户 / 分类由实验准备动作建立，数据库密钥只在本次 Rust 进程内存。第 6 节的跨进程事务恢复使用公开固定合成 key；第 7 节的 bootstrap 入口使用运行时随机秘密，接入独立材料跨重启解锁与系统保护 adapter。三个入口的材料和证据不能混用。它们均未提供生产账户创建、用户账簿、备份或迁移；schema `1`、C ABI `1` 和 JSON 返回结构都是实验契约，不能解释为生产格式冻结。
 
-独立的 [E-CSV 持久任务实验](../validation/portability-cases.md#52-e-csv-持久任务与原子发布候选)仅由 Rust 宿主测试新建 schema `2` 库，包含备注及导入计划 / 来源 / 进度；既有 probe / bootstrap 创建仍为 schema `1`，没有自动升级。共享 Event 对空备注省略序列化字段，旧事实与意图字节保持兼容；非空备注写入允许 v2 及新增 v3。[受限撤销实验](../validation/portability-cases.md#53-e-csv-受限撤销候选)另由宿主独占新建 schema `3` 库，复用 v2 导入布局并保存撤销身份 / 进度 / 回执；open 接受 v1–v3，但不自动升级任何既有库。这些扩展没有接入移动桥接，不改变上述 C ABI。
+普通 probe / bootstrap 创建 schema `1`。宿主实验可独立新建 schema `2`，Android 普通账簿也可凭匹配的备份显式升级到 `2`，通过薄桥接登记和分批导入。空备注沿用原事实编码，非空备注随修订和意图持久化。schema `3` 的受限撤销保留在宿主实验。普通 Store 可打开 `1–3`，解锁时保持原布局。[Android 持久导入](#812-android-普通账簿的-csv-导入任务) · [宿主受限撤销](../validation/portability-cases.md#53-e-csv-受限撤销候选)
 
-[E-SNAPSHOT 只读候选](../validation/portability-cases.md#54-e-snapshot-最小一致逻辑快照候选)从同一 SQLCipher 事务捕获 schema 1–3 的声明事实 / 意图 / 导入与撤销状态，重建清单并可显式有界编码；不创建新 schema、不读取原始 CSV 或 bootstrap、不写归档或恢复目标。该入口只在 Rust 宿主验证，候选字节与资源上限没有冻结为生产契约；共用 Write / Mapping 的未知字段解码明确拒绝，不另建语言契约。
+[E-SNAPSHOT 一致快照](../validation/portability-cases.md#54-e-snapshot-最小一致逻辑快照候选)从同一 SQLCipher 事务捕获 schema 1–3 的声明事实、意图以及导入和撤销状态，重建核对清单。普通账簿导出归档和受控升级共用此逻辑。原 CSV 字节及 bootstrap 材料留在快照之外。
 
-[E-CONTAINER 宿主候选](../validation/portability-cases.md#56-e-container-宿主内存封装与有界解封)在该捕获结果上做内存整体 AEAD，解封后重检事实 / 报告；先取得独立 Go 密码向量，再与 Rust 完整字节匹配。它复用 M0-C 的 KDF 执行名额并保持旧派生兼容，未接入 C ABI / 两种移动 bridge；此容器层只处理内存，暂存由下述独立入口承担，平台保存仍未接入。宿主证据不替代本篇移动流程与矩阵门槛。
+[E-CONTAINER 认证容器](../validation/portability-cases.md#56-e-container-宿主内存封装与有界解封)在内存封装逻辑事实，复用 M0-C 的 KDF 执行名额。Android 普通账簿导出 `0.1`，已选恢复账簿导出 `0.2`，平台负责向 Downloads 写入并回读认证。恢复段 CSV 的 `0.3` 编解码与持久恢复已有宿主证据。[Android 归档保存](#86-新建独立加密归档) · [宿主跨代验收](../validation/portability-cases.md#519-恢复账簿-csv-历史的兼容与跨代样例)
 
-[E-RESTORE 受保护暂存](../validation/portability-cases.md#57-e-restore-受保护暂存宿主候选)以独立新 DB Key 在 SQLCipher 私有目录重建事实与惰性历史，关闭 / 重开后核对，支持原任务重试和显式放弃；没有移动 bridge、平台钥保存或活动选择入口。宿主 SIGKILL / 文件扫描与真机系统保护分别解释，不代替 M0-B / C 验收。
+[E-RESTORE 受保护暂存](../validation/portability-cases.md#57-e-restore-受保护暂存宿主候选)使用独立 DB Key 在 SQLCipher 中重建事实与惰性历史，重开核对后可沿原任务接续或显式放弃。Android 内部入口已接通受保护候选的准备、重开和明确切换。系统 PIN 与切换流程的运行证据来自模拟器。[受保护候选](#88-准备并重新解锁候选账簿) · [选择切换验收](../validation/portability-cases.md#514-android-用户确认与活动条件切换)
 
 ## 2. 薄 C ABI 契约
 
@@ -725,7 +725,7 @@ Android 下载适配器只向 MediaStore 申请新行，先置 `IS_PENDING=1`。
 
 从已解锁的账簿选择“预览 CSV 导入”。系统文件选择器一次授予本机内容的只读访问。应用最多读 1 MiB 的文件字节到内存，按当前选择的表头方式读取逻辑列。用户逐列指定用途或忽略，再将来源类型、账户和分类映射到已有选项。转出和转入使用同一份账户映射，重复名称显示稳定身份供区分。留空的映射在对应记录中说明。底层继续沿用 `m0-csv-preview-v1`，包含 UTF-8 引用、日期和金额的既有规则。[CSV 输入与映射规范](../data-portability.md#11-输入映射与行身份)
 
-读取可选账户分类和生成预览分别认证。原账簿使用本地口令或恢复材料，已选恢复账簿使用该候选与代次对应的 Android 系统认证。核心在活动选择门禁内以只读 SQL 快照核对身份、观察序号及引用状态。呈现逻辑行号、类型、日期、金额、账户分类及逐行错误，文件内重复和冲突持续显示。原备注参与同内容判断，预览页只呈现核对所需的业务字段和错误。尚未登记导入任务、来源或 outbox。
+读取可选账户分类和生成预览分别认证。原账簿使用本地口令或恢复材料，已选恢复账簿使用该候选与代次对应的 Android 系统认证。核心在活动选择门禁内以只读 SQL 快照核对身份、观察序号及引用状态。呈现逻辑行号、类型、日期、金额、账户分类及逐行错误，文件内重复和冲突持续显示。原备注参与同内容判断，预览页只呈现核对所需的业务字段和错误。这个只读动作保留原任务、来源和 outbox。普通账簿的持久导入使用第 8.12 节的任务入口。
 
 CSV 字节与映射走现有薄桥接的有界内存通道，逐项校验文件最多 1 MiB、映射最多 32 KiB、认证材料最多 1024 字节。页面保留平台输入的可写副本，离开页面、切到后台或停止预览时撤下映射和结果并清除该副本。系统选择器在返回前不持有账簿详情或 CSV 字节。后续核心结果只有在当次页面仍有效时才显示。平台通道的只读视图及内部副本由运行时管理。[预览验收](../validation/portability-cases.md#516-android-csv-只读导入预览) · [持久导入接入评审](../data-portability.md#13-android-csv-持久任务接入评审)
 
