@@ -238,6 +238,7 @@ pub(super) fn switch(
     };
     let original = inspect_original(request, authorized.as_ref())?;
     let registration = registry.require(candidate)?;
+    registration.ticket().require_selectable()?;
     let (mut report, target_digest) = registration.verify_ready(directory, secret)?;
     if confirmation.is_none() && !files::exists(&directory.join(ANCHOR))? {
         if epoch == LEGACY_EPOCH {

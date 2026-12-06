@@ -51,20 +51,33 @@ fn restore_crash_worker() {
         .unwrap();
     } else {
         let archive = fs::read(directory.join("input.archive")).unwrap();
-        task.prepare_observed(
-            &directory,
-            &archive,
-            PASSWORD,
-            CANDIDATE_LIMITS,
-            &flag(),
-            |p| {
-                if p == POINTS[point] {
-                    reached(&directory);
-                }
-                Ok(())
-            },
-        )
-        .unwrap();
+        let observe = |p| {
+            if p == POINTS[point] {
+                reached(&directory);
+            }
+            Ok(())
+        };
+        if task.ticket().version == Version::RestoredCsv {
+            task.prepare_restored::<crate::archive_container::restored::CsvSegment>(
+                &directory,
+                &archive,
+                CSV_PASSWORD,
+                CANDIDATE_LIMITS,
+                &flag(),
+                observe,
+            )
+            .unwrap();
+        } else {
+            task.prepare_observed(
+                &directory,
+                &archive,
+                PASSWORD,
+                CANDIDATE_LIMITS,
+                &flag(),
+                observe,
+            )
+            .unwrap();
+        }
     }
     panic!("requested stage point was not reached");
 }
@@ -232,5 +245,61 @@ fn killed_discard_resumes_only_while_ownership_can_be_proved() {
         assert!(!db.exists());
         assert_eq!(store.content_digest().unwrap(), original);
         assert_eq!(fs::read(other_owner).unwrap(), other_marker);
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[test]
+fn restored_csv_stage_survives_kill_on_both_sides_of_commit() {
+    use crate::archive_container::restored::CsvSegment;
+    let _guard = crate::crypto::KDF_TESTS.lock().unwrap();
+    let archive = csv_vector();
+    for boundary in [Point::BeforeCommit, Point::Written] {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Task::new(&archive).unwrap();
+        let (ticket, key) = task.into_parts();
+        drop(files::Files::acquire(dir.path(), &ticket, true).unwrap());
+        fs::write(
+            dir.path().join("ticket.json"),
+            serde_json::to_vec(&ticket).unwrap(),
+        )
+        .unwrap();
+        fs::write(dir.path().join("input.archive"), &archive).unwrap();
+        let secret = key.into_secret();
+        let mut worker = spawn(
+            dir.path(),
+            POINTS.iter().position(|p| *p == boundary).unwrap(),
+            secret.as_ref(),
+        );
+        kill(&mut worker);
+        let task = Task::resume(ticket, DbKey::from_secret(secret.as_ref()).unwrap()).unwrap();
+        let db = path(dir.path(), task.ticket());
+        assert_eq!(
+            restore_store::test_count(&db, &task.key, "PRAGMA user_version").unwrap(),
+            1006
+        );
+        assert_eq!(
+            restore_store::test_count(
+                &db,
+                &task.key,
+                "SELECT count(*) FROM restore_bundle WHERE payload IS NOT NULL"
+            )
+            .unwrap(),
+            i64::from(boundary == Point::Written)
+        );
+        let ready = task
+            .prepare_restored::<CsvSegment>(
+                dir.path(),
+                &archive,
+                CSV_PASSWORD,
+                CANDIDATE_LIMITS,
+                &flag(),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(ready.facts.history.len(), 3);
+        assert_eq!(ready.verification.projection.net_assets_minor, "8800");
+        task.abandon(dir.path()).unwrap();
+        assert!(!db.exists());
     }
 }

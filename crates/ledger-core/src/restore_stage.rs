@@ -1,5 +1,5 @@
 //! E-RESTORE 宿主候选：独占的加密暂存，不提供活动发布或日常写入能力。
-use crate::archive_container::{self, Limits, OpenedArchive};
+use crate::archive_container::{self, Limits, OpenedArchive, Version};
 use crate::logical_snapshot::Contents;
 use crate::store::{
     DbKey,
@@ -34,14 +34,68 @@ pub struct Ticket {
     target_id: String,
     archive_id: [u8; 16],
     input_sha256: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    restored: bool,
+    #[serde(
+        rename = "restored",
+        default = "ticket_version::legacy",
+        with = "ticket_version",
+        skip_serializing_if = "ticket_version::is_legacy"
+    )]
+    pub(crate) version: Version,
 }
+// 保持旧 Ticket 及其指纹、AAD 的原始表示。数值 3 会被旧版 bool 解码器拒绝。
+mod ticket_version {
+    use super::*;
+    pub(super) fn legacy() -> Version {
+        Version::Legacy
+    }
+    pub(super) fn is_legacy(version: &Version) -> bool {
+        *version == Version::Legacy
+    }
+    pub(super) fn serialize<S: serde::Serializer>(
+        version: &Version,
+        s: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match version {
+            Version::Legacy => s.serialize_bool(false),
+            Version::Restored => s.serialize_bool(true),
+            Version::RestoredCsv => s.serialize_u16(3),
+        }
+    }
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<Version, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Field {
+            Flag(bool),
+            Minor(u16),
+        }
+        match Field::deserialize(d)? {
+            Field::Flag(false) => Ok(Version::Legacy),
+            Field::Flag(true) => Ok(Version::Restored),
+            Field::Minor(3) => Ok(Version::RestoredCsv),
+            Field::Minor(_) => Err(serde::de::Error::custom("unknown restore ticket version")),
+        }
+    }
+}
+
+fn input_version(input: &[u8]) -> Result<Version> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let maximum = Version::Restored;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let maximum = Version::RestoredCsv;
+    Version::read_minor(input, maximum).ok_or_else(unsupported_version)
+}
+
+fn unsupported_version() -> CoreError {
+    CoreError::new("unsupported_archive", "此恢复入口不支持该归档版本")
+}
+
 impl Ticket {
     pub(crate) fn same_archive(&self, other: &Self) -> bool {
         self.archive_id == other.archive_id
             && self.input_sha256 == other.input_sha256
-            && self.restored == other.restored
+            && self.version == other.version
     }
 
     pub fn task_id(&self) -> &str {
@@ -51,9 +105,22 @@ impl Ticket {
         &self.target_id
     }
     pub(crate) fn is_restored(&self) -> bool {
-        self.restored
+        self.version != Version::Legacy
+    }
+    pub(crate) fn require_selectable(&self) -> Result<()> {
+        if self.version == Version::RestoredCsv {
+            return Err(CoreError::new(
+                "unsupported_restore_selection",
+                "此版本的候选库仅支持重开核对",
+            ));
+        }
+        Ok(())
     }
     pub(crate) fn validate(&self) -> Result<()> {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.version == Version::RestoredCsv {
+            return Err(unsupported_version());
+        }
         crate::store::valid_id(&self.task_id)?;
         crate::store::valid_id(&self.target_id)?;
         if self.input_sha256.len() != 64
@@ -144,7 +211,7 @@ impl Task {
                 target_id: crate::random_id()?,
                 archive_id,
                 input_sha256: crate::crypto::hex(&Sha256::digest(input)),
-                restored: input[10..12] == [0, 2],
+                version: input_version(input)?,
             },
             key: DbKey::random()?,
             allow_create: Mutex::new(true),
@@ -176,7 +243,11 @@ impl Task {
     ) -> Result<OpenedArchive> {
         self.check_input(input, cancel)?;
         if self.ticket.is_restored() {
-            return Err(mismatch());
+            return Err(if self.ticket.version == Version::RestoredCsv {
+                unsupported_version()
+            } else {
+                mismatch()
+            });
         }
         let archive_container::restored::Opened::Legacy(opened) =
             archive_container::restored::open(input, password, limits, cancel)?
@@ -194,7 +265,8 @@ impl Task {
         self.ticket.validate()?;
         check_cancel(cancel)?;
         if input.len() > archive_container::MAX_PAYLOAD + 328
-            || (input.get(10..12) == Some(&[0, 2])) != self.ticket.restored
+            || input_version(input)? != self.ticket.version
+            || input.get(24..40) != Some(self.ticket.archive_id.as_slice())
             || crate::crypto::hex(&Sha256::digest(input)) != self.ticket.input_sha256
         {
             return Err(mismatch());
@@ -315,7 +387,16 @@ impl Task {
         observe: impl FnMut(CleanupPoint) -> Result<()>,
     ) -> Result<()> {
         self.abandon_checked(parent, observe, |path, can_initialize| {
-            StageDb::check_abandon(path, &self.key, &self.ticket, can_initialize)
+            if self.ticket.is_restored() {
+                restore_store::roundtrip::RestoredStageDb::check_abandon(
+                    path,
+                    &self.key,
+                    &self.ticket,
+                    can_initialize,
+                )
+            } else {
+                StageDb::check_abandon(path, &self.key, &self.ticket, can_initialize)
+            }
         })
     }
 

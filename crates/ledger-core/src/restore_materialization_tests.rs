@@ -678,24 +678,75 @@ fn materialization_worker() {
         DbKey::from_secret(&keys[32..]).unwrap(),
     )
     .unwrap();
+    let csv = stage.ticket().version == crate::archive_container::Version::RestoredCsv;
     let input = StageInput {
         task: &stage,
         parent: &root,
         archive: &archive,
-        password: PASSWORD,
+        password: if csv {
+            crate::restore_stage::tests::CSV_PASSWORD
+        } else {
+            PASSWORD
+        },
     };
-    candidate
-        .prepare(&input, &root, CANDIDATE_LIMITS, &flag(), |observed| {
-            if observed == CRASH_POINTS[point] {
-                files::publish(&root.join("materialization-reached"), b"ready", false).unwrap();
-                loop {
-                    std::thread::park_timeout(Duration::from_secs(1));
-                }
+    let observe = |observed| {
+        if observed == CRASH_POINTS[point] {
+            files::publish(&root.join("materialization-reached"), b"ready", false).unwrap();
+            loop {
+                std::thread::park_timeout(Duration::from_secs(1));
             }
-            Ok(())
-        })
-        .unwrap();
+        }
+        Ok(())
+    };
+    if csv {
+        candidate
+            .prepare_restored_bound::<crate::archive_container::restored::CsvSegment>(
+                &input,
+                stage.ticket(),
+                &root,
+                CANDIDATE_LIMITS,
+                &flag(),
+                observe,
+            )
+            .unwrap();
+    } else {
+        candidate
+            .prepare(&input, &root, CANDIDATE_LIMITS, &flag(), observe)
+            .unwrap();
+    }
     panic!("materialization worker missed its crash boundary");
+}
+
+fn kill_materialization(root: &Path, index: usize, stage_key: &[u8], candidate_key: &[u8]) {
+    let worker_name =
+        "restore_stage::restore_selection::restore_materialization_tests::materialization_worker";
+    let process = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", worker_name, "--ignored", "--nocapture"])
+        .env("RLM0_MATERIALIZATION_ROOT", root)
+        .env("RLM0_MATERIALIZATION_POINT", index.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut worker = Worker(process);
+    let mut pipe = worker.0.stdin.take().unwrap();
+    pipe.write_all(stage_key).unwrap();
+    pipe.write_all(candidate_key).unwrap();
+    drop(pipe);
+    let reached = root.join("materialization-reached");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !reached.exists() {
+        assert!(
+            worker.0.try_wait().unwrap().is_none(),
+            "materialization worker exited early"
+        );
+        assert!(Instant::now() < deadline, "materialization worker deadline");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    worker.0.kill().unwrap();
+    assert_eq!(worker.0.wait().unwrap().signal(), Some(9));
+    fs::remove_file(reached).unwrap();
 }
 
 #[test]
@@ -725,32 +776,7 @@ fn materialization_survives_process_kill_without_partial_rows_or_new_identity() 
             true,
         )
         .unwrap();
-        let mut worker = Worker(Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "restore_stage::restore_selection::restore_materialization_tests::materialization_worker",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env("RLM0_MATERIALIZATION_ROOT", root).env("RLM0_MATERIALIZATION_POINT", index.to_string())
-            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-        let mut pipe = worker.0.stdin.take().unwrap();
-        pipe.write_all(fixture.stage_secret.as_ref()).unwrap();
-        pipe.write_all(secret.as_ref()).unwrap();
-        drop(pipe);
-        let reached = root.join("materialization-reached");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !reached.exists() {
-            assert!(
-                worker.0.try_wait().unwrap().is_none(),
-                "materialization worker exited early"
-            );
-            assert!(Instant::now() < deadline, "materialization worker deadline");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        worker.0.kill().unwrap();
-        assert_eq!(worker.0.wait().unwrap().signal(), Some(9));
-        fs::remove_file(reached).unwrap();
+        kill_materialization(root, index, fixture.stage_secret.as_ref(), secret.as_ref());
         let path = materialization::directory(root, &ticket).join("stage.db");
         let visible =
             restore_store::test_count(&path, &candidate.key, "SELECT count(*) FROM revisions")

@@ -1,24 +1,24 @@
-//! 0.2 恢复复用任务归属、独占目录、持久阶段和清理规则。
+//! 分段归档恢复复用任务归属、独占目录、持久阶段和清理规则。
 use super::*;
-use crate::archive_container::restored::{self, Opened, RestoredContents};
+use crate::archive_container::restored::{self, RestoredContents, RestoredSegment};
 use crate::store::restore_store::roundtrip::RestoredStageDb;
 
 impl Task {
-    fn authenticate_restored(
+    fn authenticate_restored<R: RestoredSegment>(
         &self,
         input: &[u8],
         password: &[u8],
         limits: Limits,
         cancel: &AtomicBool,
-    ) -> Result<RestoredContents> {
+    ) -> Result<RestoredContents<R>> {
         self.check_input(input, cancel)?;
-        match restored::open(input, password, limits, cancel)? {
-            Opened::Restored(opened) if opened.id == self.ticket.archive_id => Ok(opened.contents),
-            _ => Err(mismatch()),
+        if self.ticket.version != R::VERSION {
+            return Err(mismatch());
         }
+        restored::open_segmented(input, password, limits, cancel, &self.ticket.archive_id)
     }
 
-    pub(crate) fn prepare_restored(
+    pub(crate) fn prepare_restored<R: RestoredSegment>(
         &self,
         parent: &Path,
         input: &[u8],
@@ -26,8 +26,8 @@ impl Task {
         limits: Limits,
         cancel: &AtomicBool,
         mut observe: impl FnMut(Point) -> Result<()>,
-    ) -> Result<RestoredContents> {
-        let contents = self.authenticate_restored(input, password, limits, cancel)?;
+    ) -> Result<RestoredContents<R>> {
+        let contents = self.authenticate_restored::<R>(input, password, limits, cancel)?;
         let payload = contents.encode(limits, cancel)?;
         drop(contents);
         let digest = Sha256::digest(&payload).into();
@@ -61,16 +61,16 @@ impl Task {
         Ok(contents)
     }
 
-    pub(crate) fn inspect_restored_locked<T>(
+    pub(crate) fn inspect_restored_locked<R: RestoredSegment, T>(
         &self,
         parent: &Path,
         input: &[u8],
         password: &[u8],
         limits: Limits,
         cancel: &AtomicBool,
-        checked: impl FnOnce(RestoredContents, [u8; 32]) -> Result<T>,
+        checked: impl FnOnce(RestoredContents<R>, [u8; 32]) -> Result<T>,
     ) -> Result<T> {
-        let contents = self.authenticate_restored(input, password, limits, cancel)?;
+        let contents = self.authenticate_restored::<R>(input, password, limits, cancel)?;
         let digest = Sha256::digest(contents.encode(limits, cancel)?).into();
         drop(contents);
         let files = files::Files::acquire(parent, &self.ticket, false)?;
@@ -82,15 +82,5 @@ impl Task {
         let contents = db.verify(&digest, limits, cancel)?;
         check_cancel(cancel)?;
         checked(contents, digest)
-    }
-
-    pub(crate) fn abandon_restored(&self, parent: &Path) -> Result<()> {
-        self.abandon_checked(
-            parent,
-            |_| Ok(()),
-            |path, can_initialize| {
-                RestoredStageDb::check_abandon(path, &self.key, &self.ticket, can_initialize)
-            },
-        )
     }
 }

@@ -594,6 +594,9 @@ fn kill_at_marker(marker: &Path, mut child: Child, point: &str) {
 
 #[path = "bootstrap/csv_upgrade.rs"]
 mod csv_upgrade;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "bootstrap/restored_csv.rs"]
+mod restored_csv;
 
 #[test]
 fn local_book_reopens_receipts_transactions_and_balances_across_processes() {

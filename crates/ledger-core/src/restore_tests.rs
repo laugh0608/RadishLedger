@@ -7,6 +7,24 @@ use serde_json::Value;
 use std::fs;
 use std::sync::atomic::Ordering;
 
+#[cfg(unix)]
+pub(super) const CSV_PASSWORD: &[u8] = b"public-restored-review-password";
+
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+pub(super) fn csv_vector() -> Vec<u8> {
+    let artifact: Value = serde_json::from_str(include_str!(
+        "../../../docs/validation/archive-restored-csv-review-vector.json"
+    ))
+    .unwrap();
+    artifact["output"]["archiveHex"]
+        .as_str()
+        .unwrap()
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap())
+        .collect()
+}
+
 const PASSWORD: &[u8] = b"public-restore-stage-test-password";
 const POINTS: [Point; 11] = [
     Point::Owned,

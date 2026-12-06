@@ -292,8 +292,9 @@ impl Host<'_> {
         let store = self.read_store(selection)?;
         if selection.target.materialization.is_some() {
             if materialized::has_restored_history(&store)? {
-                let (_, digest) =
-                    materialized::inspect_restored_ready(&store, CANDIDATE_LIMITS, cancel)?;
+                let (_, digest) = materialized::inspect_restored_ready::<
+                    crate::archive_container::restored::RestoredWrites,
+                >(&store, CANDIDATE_LIMITS, cancel)?;
                 return Ok(digest);
             }
             let contents = materialized::inspect_ready(&store, CANDIDATE_LIMITS, cancel)?;

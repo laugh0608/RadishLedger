@@ -1,6 +1,8 @@
-//! 0.2 候选沿用日常账务表，按段保存继承历史。
+//! 分段归档候选沿用日常账务表，按段保存继承历史。
 use super::*;
-use crate::archive_container::restored::RestoredContents;
+use crate::archive_container::restored::{
+    RestoredContents, RestoredSegment, Segment as ArchiveSegment,
+};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,32 +26,20 @@ pub(crate) fn prepare_restored(
         device,
         stage,
         can_initialize,
-        RESTORED_VERSION,
+        segmented_layout(ticket.version)?,
     )
 }
 
-fn imports(segments: &[Segment]) -> Option<&ImportHistory> {
-    segments.first().and_then(|first| first.view().imports)
+fn segment_indexes<R: RestoredSegment>(segments: &[ArchiveSegment<R>]) -> IdentityIndexes<'_> {
+    IdentityIndexes::collect(segments.iter().map(|s| {
+        let view = s.view();
+        (view.intents, view.imports)
+    }))
 }
 
-fn operations(segments: &[Segment]) -> BTreeSet<&str> {
-    let Some((first, prior)) = segments.split_first() else {
-        return BTreeSet::new();
-    };
-    let first = first.view();
-    let mut ids = archived_operations(first.intents, first.imports);
-    ids.extend(
-        prior
-            .iter()
-            .flat_map(|s| s.view().intents)
-            .map(|i| i.operation_id.as_str()),
-    );
-    ids
-}
-
-pub(crate) fn write_restored(
+pub(crate) fn write_restored<R: RestoredSegment>(
     store: &mut Store,
-    contents: &RestoredContents,
+    contents: &RestoredContents<R>,
     limits: ArchiveLimits,
     cancel: &AtomicBool,
     before_commit: impl FnOnce() -> Result<()>,
@@ -77,8 +67,7 @@ pub(crate) fn write_restored(
                 selected: &ledger.selected,
                 candidates: &ledger.candidates,
             },
-            imports: imports(segments),
-            operations: operations(segments),
+            indexes: segment_indexes(segments),
             history: std::str::from_utf8(&encoded).map_err(|_| mismatch())?,
             digest: crate::crypto::hex(&Sha256::digest(contents.encode(limits, cancel)?)),
         },
@@ -102,6 +91,9 @@ pub(super) fn read_segments(
         }
         return Ok(history);
     }
+    if layout != CAPTURE_VERSION {
+        return Err(mismatch());
+    }
     let (history, _) = read_history(connection, layout, limits, budget)?;
     Ok(SegmentedHistory {
         segments: vec![Segment::Legacy {
@@ -114,42 +106,43 @@ pub(super) fn read_segments(
     })
 }
 
-pub(super) fn check_segment_indexes(
+pub(super) fn check_segment_indexes<R: RestoredSegment>(
     connection: &Connection,
-    segments: &[Segment],
+    segments: &[ArchiveSegment<R>],
     local: &[Write],
     budget: &mut Budget<'_>,
 ) -> Result<()> {
     check_identity_indexes(
         connection,
-        RESTORED_VERSION,
-        imports(segments),
-        &operations(segments),
+        segmented_layout(R::VERSION)?,
+        &segment_indexes(segments),
         local,
         budget,
     )
 }
 
-pub(crate) fn inspect_restored_ready(
+pub(crate) fn inspect_restored_ready<R: RestoredSegment>(
     store: &Store,
     limits: ArchiveLimits,
     cancel: &AtomicBool,
-) -> Result<(RestoredContents, [u8; 32])> {
+) -> Result<(RestoredContents<R>, [u8; 32])> {
     let tx = store.connection.unchecked_transaction().map_err(db_error)?;
     require_empty_queue(&tx)?;
-    if version(&tx)? != RESTORED_VERSION {
+    let layout = segmented_layout(R::VERSION)?;
+    if version(&tx)? != layout {
         return Err(mismatch());
     }
     check_capture_columns(&tx, cancel)?;
     let (history, expected) = history_record(
         &tx,
-        RESTORED_VERSION,
+        layout,
         limits,
         &mut materialization_budget(limits, cancel),
     )?;
-    let history: SegmentedHistory<Vec<Segment>> = json(&history)?;
+    let history: SegmentedHistory<Vec<ArchiveSegment<R>>> = json(&history)?;
     let mut budget = materialization_budget(limits, cancel);
     let ledger = read_ledger(&tx, &mut budget)?;
+    crate::archive_container::restored::record_counts(&ledger, &history.segments, limits)?;
     check_segment_indexes(&tx, &history.segments, &[], &mut budget)?;
     let contents = RestoredContents::from_rows(ledger, history.segments, &history.months, cancel)?;
     let digest: [u8; 32] = Sha256::digest(contents.encode(limits, cancel)?).into();

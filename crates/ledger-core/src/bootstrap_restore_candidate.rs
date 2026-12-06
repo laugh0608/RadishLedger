@@ -1,6 +1,9 @@
 //! 私有恢复候选登记及系统钥封装。活动账簿仍由原 bootstrap 入口管理。
 use super::{Reply, archive, decode, encode};
-use crate::archive_container::CANDIDATE_LIMITS;
+use crate::archive_container::{
+    CANDIDATE_LIMITS, Version,
+    restored::{CsvSegment, RestoredSegment, RestoredWrites},
+};
 use crate::bootstrap_files as files;
 use crate::crypto::{self, Envelope};
 use crate::restore_stage::{
@@ -78,18 +81,32 @@ impl Registration {
     ) -> Result<(Reply, [u8; 32])> {
         let candidate = self.ready_candidate(secret)?;
         let cancel = AtomicBool::new(false);
-        let (review, digest) = if self.source.is_restored() {
-            let (contents, digest) =
-                candidate.with_store(&self.source, directory, false, |store| {
-                    materialized::inspect_restored_ready(&store, CANDIDATE_LIMITS, &cancel)
-                })?;
-            (archive::roundtrip_report(&contents, &self.target), digest)
-        } else {
-            let contents = candidate.reopen(&self.source, directory, CANDIDATE_LIMITS)?;
-            let digest = materialized::digest(&contents, CANDIDATE_LIMITS, &cancel)?;
-            (archive::restored_report(&contents, &self.target), digest)
+        let (review, digest) = match self.source.version {
+            Version::RestoredCsv => {
+                self.inspect_segmented::<CsvSegment>(&candidate, directory, &cancel)?
+            }
+            Version::Restored => {
+                self.inspect_segmented::<RestoredWrites>(&candidate, directory, &cancel)?
+            }
+            Version::Legacy => {
+                let contents = candidate.reopen(&self.source, directory, CANDIDATE_LIMITS)?;
+                let digest = materialized::digest(&contents, CANDIDATE_LIMITS, &cancel)?;
+                (archive::restored_report(&contents, &self.target), digest)
+            }
         };
         Ok((self.review_report(review), digest))
+    }
+
+    fn inspect_segmented<R: RestoredSegment>(
+        &self,
+        candidate: &Candidate,
+        directory: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<(Value, [u8; 32])> {
+        let (contents, digest) = candidate.with_store(&self.source, directory, false, |store| {
+            materialized::inspect_restored_ready::<R>(&store, CANDIDATE_LIMITS, cancel)
+        })?;
+        Ok((archive::roundtrip_report(&contents, &self.target), digest))
     }
 
     fn ready_candidate(&self, secret: &[u8]) -> Result<Candidate> {
@@ -289,30 +306,50 @@ pub(super) fn prepare(
     };
     let mut candidate = record.open(secret, &database)?;
     let cancel = AtomicBool::new(false);
-    let review = if record.source.is_restored() {
-        let contents = candidate.prepare_restored_bound(
+    let review = match record.source.version {
+        Version::RestoredCsv => {
+            prepare_segmented::<CsvSegment>(&mut candidate, &stage, &record, directory, &cancel)?
+        }
+        Version::Restored => prepare_segmented::<RestoredWrites>(
+            &mut candidate,
             &stage,
-            &record.source,
+            &record,
             directory,
-            CANDIDATE_LIMITS,
             &cancel,
-            |_| Ok(()),
-        )?;
-        archive::roundtrip_report(&contents, &record.target)
-    } else {
-        let contents = candidate.prepare_bound(
-            &stage,
-            &record.source,
-            directory,
-            CANDIDATE_LIMITS,
-            &cancel,
-            |_| Ok(()),
-        )?;
-        archive::restored_report(&contents, &record.target)
+        )?,
+        Version::Legacy => {
+            let contents = candidate.prepare_bound(
+                &stage,
+                &record.source,
+                directory,
+                CANDIDATE_LIMITS,
+                &cancel,
+                |_| Ok(()),
+            )?;
+            archive::restored_report(&contents, &record.target)
+        }
     };
     record.state = State::Ready { database };
     registry.save(&record, true)?;
     Ok(record.review_report(review))
+}
+
+fn prepare_segmented<R: RestoredSegment>(
+    candidate: &mut Candidate,
+    stage: &StageInput<'_>,
+    record: &Registration,
+    directory: &Path,
+    cancel: &AtomicBool,
+) -> Result<Value> {
+    let contents = candidate.prepare_restored_bound::<R>(
+        stage,
+        &record.source,
+        directory,
+        CANDIDATE_LIMITS,
+        cancel,
+        |_| Ok(()),
+    )?;
+    Ok(archive::roundtrip_report(&contents, &record.target))
 }
 
 pub(super) fn reopen(directory: &Path, expected: &str, input: &[u8]) -> Result<Reply> {

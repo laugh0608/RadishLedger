@@ -1,7 +1,7 @@
 //! 恢复候选布局。账务事实共用 Store，原意图与任务只作历史。
 use super::*;
 use crate::archive_container::restored::History as Segment;
-use crate::archive_container::{Limits as ArchiveLimits, json::scan};
+use crate::archive_container::{Limits as ArchiveLimits, Version, json::scan};
 use crate::restore_stage::Ticket;
 use sha2::{Digest, Sha256};
 
@@ -19,6 +19,15 @@ pub(crate) use materialized_roundtrip::{inspect_restored_ready, prepare_restored
 const LEGACY_VERSION: i64 = 1002;
 const CAPTURE_VERSION: i64 = 1003;
 const RESTORED_VERSION: i64 = 1005;
+const RESTORED_CSV_VERSION: i64 = 1007;
+
+fn segmented_layout(version: Version) -> Result<i64> {
+    match version {
+        Version::Restored => Ok(RESTORED_VERSION),
+        Version::RestoredCsv => Ok(RESTORED_CSV_VERSION),
+        _ => Err(mismatch()),
+    }
+}
 const SCHEMA: &str = "
     CREATE TABLE materialization (
         id INTEGER PRIMARY KEY CHECK(id=1), target TEXT NOT NULL, stage TEXT NOT NULL,
@@ -81,7 +90,10 @@ pub(crate) fn supports_version(version: i64) -> bool {
 }
 
 fn has_history_digest(version: i64) -> bool {
-    matches!(version, CAPTURE_VERSION | RESTORED_VERSION)
+    matches!(
+        version,
+        CAPTURE_VERSION | RESTORED_VERSION | RESTORED_CSV_VERSION
+    )
 }
 
 fn bounded<T: Serialize>(
@@ -102,7 +114,11 @@ fn json_text<T: Serialize>(value: &T) -> Result<String> {
 
 fn binding(store: &Store, ticket: &Ticket, device: &str) -> Result<()> {
     let version = version(&store.connection)?;
-    if !supports_version(version) {
+    let matches_ticket = match ticket.version {
+        Version::Legacy => matches!(version, LEGACY_VERSION | CAPTURE_VERSION),
+        kind => version == segmented_layout(kind)?,
+    };
+    if !matches_ticket {
         return Err(mismatch());
     }
     store.verify_bootstrap(ticket.target_id(), device)?;
@@ -154,6 +170,9 @@ pub(crate) fn open(
     device: &str,
     readonly: bool,
 ) -> Result<Store> {
+    if !readonly {
+        ticket.require_selectable()?;
+    }
     let store = Store::connect(path, key, readonly)?;
     binding(&store, ticket, device)?;
     Ok(store)
@@ -387,8 +406,10 @@ pub(crate) fn write(
                 selected: &facts.selected,
                 candidates: &facts.candidates,
             },
-            imports: facts.imports.as_ref(),
-            operations: archived_operations(&facts.intent_history, facts.imports.as_ref()),
+            indexes: IdentityIndexes::collect([(
+                &facts.intent_history[..],
+                facts.imports.as_ref(),
+            )]),
             history: std::str::from_utf8(&encoded).map_err(|_| mismatch())?,
             digest: crate::crypto::hex(&digest(source, limits, cancel)?),
         },
@@ -399,8 +420,7 @@ pub(crate) fn write(
 
 struct Materialization<'a> {
     ledger: validate::LedgerView<'a>,
-    imports: Option<&'a ImportHistory>,
-    operations: BTreeSet<&'a str>,
+    indexes: IdentityIndexes<'a>,
     history: &'a str,
     digest: String,
 }
@@ -437,7 +457,7 @@ fn write_records(
         }
     }
     write_ledger(&tx, records.ledger, cancel)?;
-    for source in records.imports.iter().flat_map(|i| &i.sources) {
+    for source in &records.indexes.sources {
         cancelled(cancel)?;
         tx.execute(
             "INSERT INTO csv_sources VALUES(?1,?2,?3,?4,?5)",
@@ -451,13 +471,13 @@ fn write_records(
         )
         .map_err(db_error)?;
     }
-    for id in records.operations {
+    for id in &records.indexes.operations {
         cancelled(cancel)?;
         tx.execute("INSERT INTO archived_operations VALUES(?1)", [id])
             .map_err(db_error)?;
     }
     if capture_layout {
-        for (table, ids) in reserved_ids(records.imports) {
+        for (table, ids) in records.indexes.reservations() {
             let has_rows: bool = tx
                 .query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table})"), [], |r| {
                     r.get(0)
@@ -718,6 +738,45 @@ fn check_ids(
     Ok(())
 }
 
+/// 从每一段的原始计划和已发布证据重建候选库的只读索引。
+#[derive(Default)]
+struct IdentityIndexes<'a> {
+    operations: BTreeSet<&'a str>,
+    revisions: BTreeSet<&'a str>,
+    events: BTreeSet<&'a str>,
+    sources: Vec<&'a Source>,
+}
+
+impl<'a> IdentityIndexes<'a> {
+    fn collect(
+        segments: impl IntoIterator<Item = (&'a [Write], Option<&'a ImportHistory>)>,
+    ) -> Self {
+        let mut indexes = Self::default();
+        for (intents, imports) in segments {
+            indexes
+                .operations
+                .extend(archived_operations(intents, imports));
+            if let Some(history) = imports {
+                let [(_, revisions), (_, events)] = reserved_ids(Some(history));
+                indexes.revisions.extend(revisions);
+                indexes.events.extend(events);
+                indexes.sources.extend(&history.sources);
+            }
+        }
+        indexes.sources.sort_unstable_by(|a, b| {
+            (&a.namespace, &a.source_id).cmp(&(&b.namespace, &b.source_id))
+        });
+        indexes
+    }
+
+    fn reservations(&self) -> [(&'static str, &BTreeSet<&'a str>); 2] {
+        [
+            ("archived_revisions", &self.revisions),
+            ("archived_events", &self.events),
+        ]
+    }
+}
+
 fn check_indexes(
     connection: &Connection,
     layout: i64,
@@ -729,8 +788,7 @@ fn check_indexes(
     check_identity_indexes(
         connection,
         layout,
-        imports,
-        &archived_operations(&history.intents, imports),
+        &IdentityIndexes::collect([(&history.intents[..], imports)]),
         local,
         budget,
     )
@@ -739,26 +797,30 @@ fn check_indexes(
 fn check_identity_indexes(
     connection: &Connection,
     layout: i64,
-    imports: Option<&ImportHistory>,
-    operations: &BTreeSet<&str>,
+    indexes: &IdentityIndexes<'_>,
     local: &[Write],
     budget: &mut Budget<'_>,
 ) -> Result<()> {
-    check_ids(connection, "archived_operations", operations, budget)?;
+    check_ids(
+        connection,
+        "archived_operations",
+        &indexes.operations,
+        budget,
+    )?;
     if local
         .iter()
-        .any(|intent| operations.contains(intent.operation_id.as_str()))
+        .any(|intent| indexes.operations.contains(intent.operation_id.as_str()))
     {
         return Err(mismatch());
     }
     if has_history_digest(layout) {
-        let [(revisions_table, revisions), (events_table, events)] = reserved_ids(imports);
-        check_ids(connection, revisions_table, &revisions, budget)?;
-        check_ids(connection, events_table, &events, budget)?;
+        for (table, ids) in indexes.reservations() {
+            check_ids(connection, table, ids, budget)?;
+        }
         if local.iter().any(|intent| {
-            revisions.contains(intent.revision_id.as_str())
+            indexes.revisions.contains(intent.revision_id.as_str())
                 || (intent.previous_revision_id.is_none()
-                    && events.contains(intent.event_id.as_str()))
+                    && indexes.events.contains(intent.event_id.as_str()))
         }) {
             return Err(mismatch());
         }
@@ -777,11 +839,8 @@ fn check_identity_indexes(
             })
         },
     )?;
-    let mut expected: Vec<_> = imports.iter().flat_map(|i| &i.sources).collect();
-    expected
-        .sort_unstable_by(|a, b| (&a.namespace, &a.source_id).cmp(&(&b.namespace, &b.source_id)));
-    if sources.len() != expected.len()
-        || sources.iter().zip(expected).any(|(a, b)| {
+    if sources.len() != indexes.sources.len()
+        || sources.iter().zip(&indexes.sources).any(|(a, b)| {
             a.namespace != b.namespace
                 || a.source_id != b.source_id
                 || a.event != b.event

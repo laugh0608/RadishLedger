@@ -1,39 +1,11 @@
 //! 宿主分段归档实验。解封交付已核对的逻辑载荷，保存时根据恢复段实际携带的任务选择格式。
-use super::restored::{self, RestoredContents, RestoredSegment, RestoredWrites, Segment};
+pub use super::restored::CsvSegment;
+use super::restored::{self, RestoredContents, RestoredWrites, Segment};
 use super::*;
-use crate::logical_snapshot::ImportHistory;
-use crate::store::{
-    Snapshot, Write,
-    snapshot_store::{validate::HistoryView, validate_months},
-};
-use serde::{Deserialize, Serialize};
+use crate::store::{Snapshot, snapshot_store::validate_months};
 
 pub use crate::store::snapshot_store::materialized::LedgerRows;
 pub type History = Segment<CsvSegment>;
-
-/// 每一代恢复后的本地序号、已提交意图和登记过的导入任务。
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CsvSegment {
-    pub sequence: i64,
-    pub intent_history: Vec<Write>,
-    #[serde(deserialize_with = "restored::nullable_imports")]
-    pub imports: Option<Box<ImportHistory>>,
-}
-
-impl RestoredSegment for CsvSegment {
-    const VERSION: Version = Version::RestoredCsv;
-    const PROFILE: &'static str = "m0-logical-snapshot-v3";
-
-    fn view(&self) -> HistoryView<'_> {
-        HistoryView {
-            source_schema: None,
-            sequence: self.sequence,
-            intents: &self.intent_history,
-            imports: self.imports.as_deref(),
-        }
-    }
-}
 
 /// 宿主当前账务图及只读的继承历史；调用方另提供本次活动段。
 pub struct RestoredLedger {

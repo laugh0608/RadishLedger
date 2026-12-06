@@ -1,6 +1,6 @@
 //! 已核对暂存到独立 SQLCipher 候选。活动选择由独立入口负责。
 use super::*;
-use crate::archive_container::restored::RestoredContents;
+use crate::archive_container::restored::{RestoredContents, RestoredSegment};
 use crate::bootstrap_files as io;
 use crate::store::Store;
 use crate::store::snapshot_store::materialized;
@@ -60,7 +60,7 @@ impl Candidate {
             target_id: crate::random_id()?,
             archive_id: source.archive_id,
             input_sha256: fingerprint(source)?,
-            restored: source.restored,
+            version: source.version,
         })
     }
 
@@ -215,7 +215,7 @@ impl Candidate {
         self.prepare_restored_bound(input, input.task.ticket(), parent, limits, cancel, observe)
     }
 
-    pub(crate) fn prepare_restored_bound(
+    pub(crate) fn prepare_restored_bound<R: RestoredSegment>(
         &mut self,
         input: &StageInput<'_>,
         source: &Ticket,
@@ -223,12 +223,12 @@ impl Candidate {
         limits: Limits,
         cancel: &AtomicBool,
         mut observe: impl FnMut(Point) -> Result<()>,
-    ) -> Result<RestoredContents> {
+    ) -> Result<RestoredContents<R>> {
         self.check_stage(source)?;
         if !source.same_archive(input.task.ticket()) {
             return Err(materialized::mismatch());
         }
-        input.task.inspect_restored_locked(
+        input.task.inspect_restored_locked::<R, _>(
             input.parent,
             input.archive,
             input.password,
@@ -272,7 +272,8 @@ impl Candidate {
     }
 
     fn check_stage(&self, stage: &Ticket) -> Result<()> {
-        if self.ticket.input_sha256 != fingerprint(stage)?
+        if self.ticket.version != stage.version
+            || self.ticket.input_sha256 != fingerprint(stage)?
             || self.ticket.archive_id != stage.archive_id
         {
             return Err(materialized::mismatch());

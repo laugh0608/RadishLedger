@@ -1,9 +1,15 @@
-//! SQLCipher 暂存 0.2 的规范化载荷，只有任务归属与一个原子写入点。
+//! SQLCipher 暂存分段归档的规范化载荷，只有任务归属与一个原子写入点。
 use super::*;
-use crate::archive_container::restored::{RestoredContents, decode};
+use crate::archive_container::restored::{RestoredContents, RestoredSegment, decode};
 use sha2::{Digest, Sha256};
 
-const VERSION: i64 = 1004;
+fn layout(ticket: &Ticket) -> Result<i64> {
+    match ticket.version {
+        crate::archive_container::Version::Restored => Ok(1004),
+        crate::archive_container::Version::RestoredCsv => Ok(1006),
+        _ => Err(mismatch()),
+    }
+}
 
 pub(crate) struct RestoredStageDb(Store);
 
@@ -16,6 +22,7 @@ impl RestoredStageDb {
         cancel: &AtomicBool,
     ) -> Result<Self> {
         check_cancel(cancel)?;
+        let expected_layout = layout(ticket)?;
         let mut store = Store::connect(path, key, false)?;
         if can_initialize && Self::uninitialized(&store.connection)? {
             let tx = store
@@ -35,7 +42,7 @@ impl RestoredStageDb {
                 [encode(ticket)?],
             )
             .map_err(db_error)?;
-            tx.pragma_update(None, "user_version", VERSION)
+            tx.pragma_update(None, "user_version", expected_layout)
                 .map_err(db_error)?;
             check_cancel(cancel)?;
             tx.commit().map_err(db_error)?;
@@ -85,7 +92,7 @@ impl RestoredStageDb {
             "SELECT count(*)=1 AND min(name='restore_bundle' AND type='table') FROM sqlite_schema",
             [], |row| row.get(0),
         ).map_err(db_error)?;
-        if version != VERSION || !single_table {
+        if version != layout(ticket)? || !single_table {
             return Err(mismatch());
         }
         let columns_match: bool = connection
@@ -133,12 +140,12 @@ impl RestoredStageDb {
         tx.commit().map_err(db_error)
     }
 
-    pub(crate) fn verify(
+    pub(crate) fn verify<R: RestoredSegment>(
         &self,
         expected: &[u8; 32],
         limits: Limits,
         cancel: &AtomicBool,
-    ) -> Result<RestoredContents> {
+    ) -> Result<RestoredContents<R>> {
         let mut stmt = self
             .0
             .connection

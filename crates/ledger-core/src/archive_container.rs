@@ -182,12 +182,23 @@ fn decrypt(
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub(crate) enum Version {
     Legacy = 1,
     Restored = 2,
     RestoredCsv = 3,
+}
+
+impl Version {
+    pub(crate) fn read_minor(input: &[u8], maximum: Self) -> Option<Self> {
+        match input.get(10..12)? {
+            [0, 1] => Some(Self::Legacy),
+            [0, 2] if maximum != Self::Legacy => Some(Self::Restored),
+            [0, 3] if maximum == Self::RestoredCsv => Some(Self::RestoredCsv),
+            _ => None,
+        }
+    }
 }
 
 struct Header {
@@ -220,13 +231,7 @@ impl Header {
         let p: [u8; 128] = input[..128].try_into().map_err(|_| invalid())?;
         let unsupported =
             || CoreError::new("unsupported_archive", "归档版本、算法或 flags 不受支持");
-        let minor = u16::from_be_bytes([p[10], p[11]]);
-        let version = match minor {
-            1 => Version::Legacy,
-            2 if max_version != Version::Legacy => Version::Restored,
-            3 if max_version == Version::RestoredCsv => Version::RestoredCsv,
-            _ => return Err(unsupported()),
-        };
+        let version = Version::read_minor(&p, max_version).ok_or_else(unsupported)?;
         if p[8..10] != [0; 2] || p[16..18] != 1_u16.to_be_bytes() || p[20..24] != [0; 4] {
             return Err(unsupported());
         }

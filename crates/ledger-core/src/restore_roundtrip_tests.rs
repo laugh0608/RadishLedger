@@ -1,5 +1,9 @@
 use super::*;
-use crate::archive_container::restored::{self, RestoredContents};
+use crate::archive_container::restored::{self, RestoredContents, RestoredWrites};
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "restore_csv_history_tests.rs"]
+mod csv_history;
 
 struct BlankHost {
     directory: tempfile::TempDir,
@@ -55,7 +59,7 @@ impl BlankHost {
         let bytes = archive.as_bytes();
         let stage = Task::new(bytes).unwrap();
         stage
-            .prepare_restored(
+            .prepare_restored::<RestoredWrites>(
                 self.root(),
                 bytes,
                 PASSWORD,
@@ -82,7 +86,7 @@ impl BlankHost {
             code(Store::open_readonly(&path, &candidate.key)),
             "unsupported_schema"
         );
-        stage.abandon_restored(self.root()).unwrap();
+        stage.abandon(self.root()).unwrap();
         assert_eq!(host.recover().unwrap(), self.original);
         let selected = select(&host, &candidate);
         let store = host.read_store(&selected).unwrap();
@@ -366,7 +370,7 @@ fn restore_roundtrip_rolls_back_and_resumes_owned_stage_and_candidate() {
     let stage = Task::new(&archive).unwrap();
     let stage_dir = materialization::directory(blank.root(), stage.ticket());
     assert_eq!(
-        code(stage.prepare_restored(
+        code(stage.prepare_restored::<RestoredWrites>(
             blank.root(),
             &archive,
             b"wrong password",
@@ -379,7 +383,7 @@ fn restore_roundtrip_rolls_back_and_resumes_owned_stage_and_candidate() {
     assert!(!stage_dir.exists());
     let cancel = flag();
     assert_eq!(
-        code(stage.prepare_restored(
+        code(stage.prepare_restored::<RestoredWrites>(
             blank.root(),
             &archive,
             password,
@@ -406,7 +410,7 @@ fn restore_roundtrip_rolls_back_and_resumes_owned_stage_and_candidate() {
     let (ticket, key) = stage.into_parts();
     let stage = Task::resume(ticket, key).unwrap();
     stage
-        .prepare_restored(
+        .prepare_restored::<RestoredWrites>(
             blank.root(),
             &archive,
             password,

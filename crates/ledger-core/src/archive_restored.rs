@@ -84,6 +84,30 @@ impl RestoredSegment for RestoredWrites {
     }
 }
 
+/// 每一代恢复后的本地序号、已提交意图和登记过的导入任务。
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CsvSegment {
+    pub sequence: i64,
+    pub intent_history: Vec<Write>,
+    #[serde(deserialize_with = "nullable_imports")]
+    pub imports: Option<Box<ImportHistory>>,
+}
+
+impl RestoredSegment for CsvSegment {
+    const VERSION: Version = Version::RestoredCsv;
+    const PROFILE: &'static str = "m0-logical-snapshot-v3";
+
+    fn view(&self) -> HistoryView<'_> {
+        HistoryView {
+            source_schema: None,
+            sequence: self.sequence,
+            intents: &self.intent_history,
+            imports: self.imports.as_deref(),
+        }
+    }
+}
+
 pub(super) fn nullable_imports<'de, D: serde::Deserializer<'de>>(
     decoder: D,
 ) -> std::result::Result<Option<Box<ImportHistory>>, D::Error> {
@@ -125,14 +149,14 @@ struct Wire<R> {
     verification: serde_json::Value,
 }
 
-pub(crate) enum Opened {
+pub(crate) enum Opened<R = RestoredWrites> {
     Legacy(Box<OpenedArchive>),
-    Restored(Box<OpenedRestored>),
+    Restored(Box<OpenedRestored<R>>),
 }
 
-pub(crate) struct OpenedRestored {
+pub(crate) struct OpenedRestored<R> {
     pub id: [u8; 16],
-    pub contents: RestoredContents,
+    pub contents: RestoredContents<R>,
 }
 
 pub(super) fn manifest_for<R: RestoredSegment>(
@@ -157,7 +181,7 @@ pub(super) fn manifest_for<R: RestoredSegment>(
     ))
 }
 
-pub(super) fn record_counts<R: RestoredSegment>(
+pub(crate) fn record_counts<R: RestoredSegment>(
     ledger: &LedgerRows,
     history: &[Segment<R>],
     limits: Limits,
@@ -472,35 +496,41 @@ pub(crate) fn open(
     limits: Limits,
     cancel: &AtomicBool,
 ) -> Result<Opened> {
-    open_observed(input, password, limits, cancel, |_| Ok(()))
+    open_observed::<RestoredWrites>(input, password, limits, cancel, |_| Ok(()))
 }
 
-fn open_observed(
+pub(crate) fn open_segmented<R: RestoredSegment>(
+    input: &[u8],
+    password: &[u8],
+    limits: Limits,
+    cancel: &AtomicBool,
+    expected_id: &[u8; 16],
+) -> Result<RestoredContents<R>> {
+    match open_observed::<R>(input, password, limits, cancel, |_| Ok(()))? {
+        Opened::Restored(opened) if &opened.id == expected_id => Ok(opened.contents),
+        _ => Err(payload_error()),
+    }
+}
+
+fn open_observed<R: RestoredSegment>(
     input: &[u8],
     password: &[u8],
     limits: Limits,
     cancel: &AtomicBool,
     mut observe: impl FnMut(Point) -> Result<()>,
-) -> Result<Opened> {
-    let (header, body) = open_payload(
-        input,
-        password,
-        limits,
-        cancel,
-        Version::Restored,
-        &mut observe,
-    )?;
+) -> Result<Opened<R>> {
+    let (header, body) = open_payload(input, password, limits, cancel, R::VERSION, &mut observe)?;
     let id = header.id();
     let opened = match header.version {
         Version::Legacy => Opened::Legacy(Box::new(OpenedArchive {
             id,
             contents: decode_legacy(&body, limits, cancel)?,
         })),
-        Version::RestoredCsv => return Err(payload_error()),
-        Version::Restored => Opened::Restored(Box::new(OpenedRestored {
+        version if version == R::VERSION => Opened::Restored(Box::new(OpenedRestored {
             id,
             contents: decode_body(&body, limits, cancel)?,
         })),
+        _ => return Err(payload_error()),
     };
     observe(Point::AfterJson)?;
     cancelled(cancel)?;

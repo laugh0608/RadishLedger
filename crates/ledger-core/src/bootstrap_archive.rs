@@ -1,6 +1,9 @@
 //! Android 内部归档交接。暂存中只出现密文，回读材料由下载提供方重新打开后写入。
 use super::{Bootstrap, Files, Point, Reply, point};
-use crate::archive_container::{self, CANDIDATE_LIMITS, SealedArchive, restored::RestoredContents};
+use crate::archive_container::{
+    self, CANDIDATE_LIMITS, SealedArchive, Version,
+    restored::{CsvSegment, RestoredContents, RestoredSegment, RestoredWrites},
+};
 use crate::bootstrap_files::{self, io_error};
 use crate::crypto::Secret;
 use crate::logical_snapshot;
@@ -126,7 +129,10 @@ pub(super) fn restored_report(contents: &logical_snapshot::Contents, ticket: &Ti
     )
 }
 
-pub(super) fn roundtrip_report(contents: &RestoredContents, ticket: &Ticket) -> Value {
+pub(super) fn roundtrip_report<R: RestoredSegment>(
+    contents: &RestoredContents<R>,
+    ticket: &Ticket,
+) -> Value {
     let facts = &contents.facts;
     report(
         &facts.ledger.accounts,
@@ -238,24 +244,44 @@ pub(super) fn prepare_restore(directory: &Path, stage: &str, password: &[u8]) ->
     let input = restore_input(&parent)?;
     let task = Task::new(&input)?;
     let cancel = AtomicBool::new(false);
-    let prepared = if task.ticket().is_restored() {
-        task.prepare_restored(&parent, &input, password, CANDIDATE_LIMITS, &cancel, |_| {
-            Ok(())
-        })
-        .map(|verified| roundtrip_report(&verified, task.ticket()))
-    } else {
-        task.prepare(&parent, &input, password, CANDIDATE_LIMITS, &cancel)
-            .map(|verified| restored_report(verified.contents(), verified.ticket()))
+    let prepared = match task.ticket().version {
+        Version::RestoredCsv => {
+            prepare_segmented::<CsvSegment>(&task, &parent, &input, password, &cancel)
+        }
+        Version::Restored => {
+            prepare_segmented::<RestoredWrites>(&task, &parent, &input, password, &cancel)
+        }
+        Version::Legacy => task
+            .prepare(&parent, &input, password, CANDIDATE_LIMITS, &cancel)
+            .map(|verified| restored_report(verified.contents(), verified.ticket())),
     };
     let report = match prepared {
         Ok(verified) => verified,
         Err(error) => {
-            discard_stage(&task, &parent)?;
+            task.abandon(&parent)?;
             return Err(error);
         }
     };
     let (_, key) = task.into_parts();
     Ok(Reply::secret(report, key.into_secret().as_ref()))
+}
+
+fn prepare_segmented<R: RestoredSegment>(
+    task: &Task,
+    parent: &Path,
+    input: &[u8],
+    password: &[u8],
+    cancel: &AtomicBool,
+) -> Result<Value> {
+    let verified = task.prepare_restored::<R>(
+        parent,
+        input,
+        password,
+        CANDIDATE_LIMITS,
+        cancel,
+        |_| Ok(()),
+    )?;
+    Ok(roundtrip_report(&verified, task.ticket()))
 }
 
 pub(super) fn inspect_restore(
@@ -275,27 +301,35 @@ pub(super) fn inspect_restore(
 pub(super) fn review_stage(task: &Task, parent: &Path, password: &[u8]) -> Result<Value> {
     let input = restore_input(parent)?;
     let cancel = AtomicBool::new(false);
-    if task.ticket().is_restored() {
-        task.inspect_restored_locked(
-            parent,
-            &input,
-            password,
-            CANDIDATE_LIMITS,
-            &cancel,
-            |verified, _| Ok(roundtrip_report(&verified, task.ticket())),
-        )
-    } else {
-        let verified = task.inspect(parent, &input, password, CANDIDATE_LIMITS, &cancel)?;
-        Ok(restored_report(verified.contents(), verified.ticket()))
+    match task.ticket().version {
+        Version::RestoredCsv => {
+            review_segmented::<CsvSegment>(task, parent, &input, password, &cancel)
+        }
+        Version::Restored => {
+            review_segmented::<RestoredWrites>(task, parent, &input, password, &cancel)
+        }
+        Version::Legacy => {
+            let verified = task.inspect(parent, &input, password, CANDIDATE_LIMITS, &cancel)?;
+            Ok(restored_report(verified.contents(), verified.ticket()))
+        }
     }
 }
 
-fn discard_stage(task: &Task, parent: &Path) -> Result<()> {
-    if task.ticket().is_restored() {
-        task.abandon_restored(parent)
-    } else {
-        task.abandon(parent)
-    }
+fn review_segmented<R: RestoredSegment>(
+    task: &Task,
+    parent: &Path,
+    input: &[u8],
+    password: &[u8],
+    cancel: &AtomicBool,
+) -> Result<Value> {
+    task.inspect_restored_locked::<R, _>(
+        parent,
+        input,
+        password,
+        CANDIDATE_LIMITS,
+        cancel,
+        |verified, _| Ok(roundtrip_report(&verified, task.ticket())),
+    )
 }
 
 pub(super) fn discard_restore(
@@ -305,6 +339,6 @@ pub(super) fn discard_restore(
     key: &[u8],
 ) -> Result<Reply> {
     let parent = stage_path(directory, stage)?;
-    discard_stage(&Task::resume(ticket, DbKey::from_secret(key)?)?, &parent)?;
+    Task::resume(ticket, DbKey::from_secret(key)?)?.abandon(&parent)?;
     Ok(Reply::public(json!({"discarded":true})))
 }

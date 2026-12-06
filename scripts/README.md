@@ -171,6 +171,8 @@ Unix 父测试实际调度 11 个准备点和 7 个放弃 / 清理点的子进�
 
 `CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core --lib restore_roundtrip --jobs 4` 验证 `0.2` 通过 schema 1004 暂存、schema 1005 候选与条件选择在多个独占目录恢复。覆盖实际 CSV 历史、新交易、取消续作、错口令和篡改保全。测试仅使用合成资料和自动回收的 tempfile 目录。
 
+`cargo test --locked --offline -p radishledger-core --lib restored_csv_` 覆盖 `0.3` 三段向量、1006 暂存与 1007 候选的提交前后强杀、按原任务续作及索引篡改。`cargo test --locked --offline -p radishledger-core --test bootstrap_process restored_csv_candidate` 从正常入口验证重选同一输入、独立保护和移除源文件后的跨进程重开。两者也随 `check-core.sh` 运行。[跨代验收](../docs/validation/portability-cases.md#519-恢复账簿-csv-历史的兼容与跨代样例)
+
 ### M0-E 新建归档文件
 
 `CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core --lib e15_ --jobs 4` 验证 Unix 宿主私有目录上的有界文件写入、回读认证、无覆盖发布、未定结果复核及独立 SQLCipher 暂存恢复。`restore_roundtrip` 在宿主机上从实际保存的 `0.2` 文件开始第一代独立恢复。两组都由 `check-core.sh` 执行。
