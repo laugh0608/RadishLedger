@@ -108,7 +108,7 @@ pub(super) fn read_segments(
             source_schema: history.source_schema,
             sequence: history.sequence,
             intent_history: history.intents,
-            imports: history.imports,
+            imports: history.imports.map(Box::new),
         }],
         months: history.months,
     })

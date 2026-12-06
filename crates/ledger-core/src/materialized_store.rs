@@ -585,7 +585,7 @@ fn history_record(
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct LedgerRows {
+pub struct LedgerRows {
     pub accounts: Vec<Reference>,
     pub categories: Vec<Reference>,
     pub revisions: Vec<Revision>,

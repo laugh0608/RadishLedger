@@ -180,25 +180,44 @@ def read_material(path: Path) -> dict:
     return json.loads(raw, object_pairs_hook=unique_object)
 
 
-def check_restored(path: Path) -> None:
-    material = path / "archive-restored-review-input.json"
+def check_restored(path: Path, *, minor: int) -> None:
+    if minor == 3:
+        stem = "archive-restored-csv"
+        origin = "synthetic-public-restored-csv-review-inputs"
+        segments, sequence = 3, 0
+        counts = (1, 1, 3, 3, 0, 3, 3, 6, 2, 3, 0, 0, 0)
+    else:
+        stem = "archive-restored"
+        origin = "synthetic-public-restored-review-inputs"
+        segments, sequence = 2, 1
+        counts = (1, 0, 2, 2, 0, 2, *([0] * 7))
+    material = path / (stem + "-review-input.json")
     data = read_material(material)
-    artifact = read_material(path / "archive-restored-review-vector.json")
+    artifact = read_material(path / (stem + "-review-vector.json"))
     base, output, provenance = data["baseInput"], artifact["output"], artifact["provenance"]
-    require(data["dataOrigin"] == "synthetic-public-restored-review-inputs", "restored origin drift")
+    require(data["dataOrigin"] == origin, "restored origin drift")
     require(output["status"] == "independent_go_oracle", "restored vector provenance drift")
-    payload = base["payloadUtf8"].encode("utf-8")
+    if minor == 3:
+        payload = json.dumps(base["payload"], ensure_ascii=False, separators=(",", ":")).encode()
+        amounts = {"A": "10.00", "B": "2.00", "C": "3.00"}
+        for segment, keys in zip(base["payload"]["facts"]["history"], ["A", "ABC", "AB"], strict=True):
+            csv = "".join(f"支出,{amounts[k]},2026-01-01,CNY,现金,餐饮,{k},合成 {k}\n" for k in keys)
+            task, = segment["imports"]["tasks"]
+            require(task["inputFingerprint"] == hashlib.sha256(csv.encode()).hexdigest(),
+                    "synthetic CSV fingerprint mismatch")
+    else:
+        payload = base["payloadUtf8"].encode("utf-8")
     archive = bytes.fromhex(output["archiveHex"])
     prefix = archive[:128]
     require(preflight(prefix, len(archive)) == "unsupported_archive", "legacy version drift")
-    require(preflight(prefix, len(archive), expected_minor=2) == "framing_only", "restored header drift")
+    require(preflight(prefix, len(archive), expected_minor=minor) == "framing_only", "restored header drift")
     require(len(archive) == len(payload) + 328, "restored archive size drift")
     for field, start, end in [("archiveIdHex", 24, 40), ("saltHex", 40, 56),
                               ("wrapNonceHex", 72, 96), ("contentNonceHex", 96, 120)]:
         require(prefix[start:end] == bytes.fromhex(base[field]), "restored entropy drift")
     manifest = bytes.fromhex(output["manifestHex"])
-    expected = b"RLM0MAN1" + struct.pack(">HHIQ13IQ", 1, 2, 2, 1,
-                                        1, 0, 2, 2, 0, 2, *([0] * 7), len(payload))
+    expected = b"RLM0MAN1" + struct.pack(">HHIQ13IQ", 1, minor, segments, sequence,
+                                        *counts, len(payload))
     require(manifest == expected + hashlib.sha256(payload).digest(), "restored manifest drift")
     body = struct.pack(">I", 116) + manifest + struct.pack(">Q", len(payload)) + payload + b"RLM0END1"
     require(hashlib.sha256(body).hexdigest() == output["plaintextSha256"], "restored plaintext drift")
@@ -217,11 +236,12 @@ def main() -> int:
     path = Path(__file__).resolve().parents[1] / "docs/validation"
     try:
         check(read_material(path / "archive-container-review-inputs.json"))
-        check_restored(path)
+        check_restored(path, minor=2)
+        check_restored(path, minor=3)
     except (OSError, ValueError, KeyError, TypeError, struct.error):
         print("archive review: material validation failed", file=sys.stderr)
         return 1
-    print("archive review: 0.1 / 0.2 framing, offsets, SHA, 11 preflight schedules and 24 case declarations checked")
+    print("archive review: 0.1 / 0.2 / 0.3 framing, offsets, SHA, 11 preflight schedules and 24 case declarations checked")
     print("independent Go crypto outputs and source pinned; this check does not run KDF / AEAD / restore")
     return 0
 

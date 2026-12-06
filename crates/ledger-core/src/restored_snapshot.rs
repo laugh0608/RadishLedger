@@ -1,6 +1,8 @@
 //! 已选择恢复库的单事务捕获。
 use super::*;
-use crate::archive_container::restored::{History as Segment, RestoredContents};
+use crate::archive_container::restored::{
+    History as Segment, RestoredContents, RestoredWrites, append_restored,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapturePoint {
@@ -69,16 +71,14 @@ fn read_capture(
     let local = intents(connection, &mut budget)?;
     check_segment_indexes(connection, &segments, &local, &mut budget)?;
 
-    // 参考资料的变化已体现在当前事实中。重复恢复时不累计无写入的尾段。
-    if matches!(segments.last(), Some(Segment::Restored { sequence: 0, intent_history }) if intent_history.is_empty())
-    {
-        segments.pop();
-    }
     budget.row()?;
-    segments.push(Segment::Restored {
-        sequence: *sequence,
-        intent_history: local,
-    });
+    append_restored(
+        &mut segments,
+        RestoredWrites {
+            sequence: *sequence,
+            intent_history: local,
+        },
+    );
     let contents =
         RestoredContents::from_rows(ledger, segments, months, cancel).map_err(|error| {
             if error.code == "invalid_archive_payload" {

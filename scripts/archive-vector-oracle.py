@@ -118,15 +118,29 @@ func main() {
 		BaseInput  struct {
 			PasswordUtf8, ArchiveKeyHex, ArchiveIdHex, SaltHex string
 			WrapNonceHex, ContentNonceHex, PayloadUtf8         string
+			Payload                                            json.RawMessage
 		}
 	}
 	must(json.Unmarshal(input, &fixture))
 	b := fixture.BaseInput
-	if fixture.DataOrigin != "synthetic-public-restored-review-inputs" ||
-		b.PasswordUtf8 != "public-restored-review-password" {
+	var minor uint16
+	switch fixture.DataOrigin {
+	case "synthetic-public-restored-review-inputs":
+		minor = 2
+	case "synthetic-public-restored-csv-review-inputs":
+		minor = 3
+	default:
+		panic("unknown fixture")
+	}
+	if b.PasswordUtf8 != "public-restored-review-password" {
 		panic("only public fixture permitted")
 	}
 	payload := []byte(b.PayloadUtf8)
+	if minor == 3 {
+		var compact bytes.Buffer
+		must(json.Compact(&compact, b.Payload))
+		payload = compact.Bytes()
+	}
 	var content struct {
 		Facts struct {
 			Ledger struct {
@@ -160,7 +174,7 @@ func main() {
 	var manifest bytes.Buffer
 	manifest.WriteString("RLM0MAN1")
 	put(&manifest, uint16(1))
-	put(&manifest, uint16(2))
+	put(&manifest, minor)
 	put(&manifest, uint32(len(f.History)))
 	put(&manifest, f.History[len(f.History)-1].Sequence)
 	for _, n := range counts {
@@ -180,7 +194,7 @@ func main() {
 	var header bytes.Buffer
 	header.WriteString("RLM0E001")
 	put(&header, uint16(0))
-	put(&header, uint16(2))
+	put(&header, minor)
 	put(&header, uint32(176))
 	put(&header, uint16(1))
 	put(&header, uint16(1))
@@ -219,22 +233,30 @@ func main() {
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", required=True)
-    parser.add_argument("--restored", action="store_true")
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--restored", action="store_true")
+    profiles.add_argument("--restored-csv", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     evidence = (root / "local-evidence/m0-e").resolve()
     target = Path(args.work_dir).resolve()
     if not target.is_relative_to(evidence) or target == evidence or target.exists():
         parser.error("work-dir must be a new exclusive directory under local-evidence/m0-e")
-    material = root / "docs/validation" / (
-        "archive-restored-review-input.json" if args.restored else "archive-container-review-inputs.json"
-    )
+    restored = args.restored or args.restored_csv
+    if args.restored_csv:
+        stem, first = "archive-restored-csv", 192
+        origin = "synthetic-public-restored-csv-review-inputs"
+    elif args.restored:
+        stem, first = "archive-restored", 160
+        origin = "synthetic-public-restored-review-inputs"
+    else:
+        stem, first = "archive-container", 128
+        origin = "synthetic-public-review-inputs"
+    suffix = "-review-input.json" if restored else "-review-inputs.json"
+    material = root / "docs/validation" / (stem + suffix)
     data = json.loads(material.read_text())
     base = data["baseInput"]
-    origin, password, first = (
-        ("synthetic-public-restored-review-inputs", "public-restored-review-password", 160)
-        if args.restored else ("synthetic-public-review-inputs", "public-review-password", 128)
-    )
+    password = "public-restored-review-password" if restored else "public-review-password"
     if data["dataOrigin"] != origin or base["passwordUtf8"] != password or bytes.fromhex(base["archiveKeyHex"]) != bytes(range(first, first + 32)):
         parser.error("only the fixed public fixture is permitted")
     go = shutil.which("go")
@@ -247,7 +269,7 @@ def main() -> None:
         parser.error("fixed cached Go modules required; no download attempted")
     target.mkdir(parents=True, exist_ok=False)
     source = SOURCE
-    if args.restored:
+    if restored:
         source = SOURCE.replace("func main() {", "func legacyMain() {", 1)
         restored_source = RESTORED_SOURCE
         (target / "restored.go").write_text(restored_source)
@@ -261,8 +283,8 @@ def main() -> None:
     subprocess.run([go,"build","-mod=readonly","-p","2","-o",str(target/"oracle"),"."],cwd=target,env=env,check=True,timeout=120)
     result = subprocess.run([str(target/"oracle"),str(material)],cwd=target,env=env,check=True,capture_output=True,timeout=20)
     output = json.loads(result.stdout)
-    if args.restored:
-        vector = material.with_name("archive-restored-review-vector.json")
+    if restored:
+        vector = material.with_name(stem + "-review-vector.json")
         if vector.exists() and output != json.loads(vector.read_text())["output"]:
             raise ValueError("restored vector mismatch")
         source += "\0" + restored_source

@@ -1,6 +1,10 @@
 use super::*;
 use serde_json::Value;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "archive_restored_csv_tests.rs"]
+mod csv;
+
 const INPUT: &str = include_str!("../../../docs/validation/archive-restored-review-input.json");
 const VECTOR: &str = include_str!("../../../docs/validation/archive-restored-review-vector.json");
 const LEGACY: &str = include_str!("../../../docs/validation/archive-container-review-inputs.json");
@@ -24,8 +28,12 @@ struct Vector {
 
 impl Vector {
     fn new() -> Self {
-        let input: Value = serde_json::from_str(INPUT).unwrap();
-        let output: Value = serde_json::from_str(VECTOR).unwrap();
+        Self::from_material(INPUT, VECTOR)
+    }
+
+    fn from_material(input: &str, output: &str) -> Self {
+        let input: Value = serde_json::from_str(input).unwrap();
+        let output: Value = serde_json::from_str(output).unwrap();
         let base = &input["baseInput"];
         let entropy = Entropy {
             id: unhex(&base["archiveIdHex"]).try_into().unwrap(),
@@ -238,7 +246,7 @@ fn restored_archive_rejects_invalid_history_shape_duplicate_keys_and_cumulative_
     mutations.push(duplicate_operation);
     for malformed in mutations {
         assert_eq!(
-            error(decode(
+            error(decode::<RestoredWrites>(
                 &serde_json::to_vec(&malformed).unwrap(),
                 CANDIDATE_LIMITS,
                 &vector.cancel
@@ -251,7 +259,7 @@ fn restored_archive_rejects_invalid_history_shape_duplicate_keys_and_cumulative_
         "\"kind\":\"restored\",\"kind\":\"restored\"",
     );
     assert_eq!(
-        error(decode(
+        error(decode::<RestoredWrites>(
             duplicate_key.as_bytes(),
             CANDIDATE_LIMITS,
             &vector.cancel
@@ -262,9 +270,9 @@ fn restored_archive_rejects_invalid_history_shape_duplicate_keys_and_cumulative_
         records: 9,
         ..CANDIDATE_LIMITS
     };
-    assert!(decode(vector.payload(), budget, &vector.cancel).is_ok());
+    assert!(decode::<RestoredWrites>(vector.payload(), budget, &vector.cancel).is_ok());
     assert_eq!(
-        error(decode(
+        error(decode::<RestoredWrites>(
             vector.payload(),
             Limits {
                 records: 8,

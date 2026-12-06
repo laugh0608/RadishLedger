@@ -10,6 +10,9 @@ use zeroize::Zeroizing;
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 #[path = "archive_files.rs"]
 pub mod files;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "archive_host.rs"]
+pub mod host;
 #[path = "archive_json.rs"]
 pub(crate) mod json;
 #[path = "archive_restored.rs"]
@@ -181,9 +184,10 @@ fn decrypt(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
-enum Version {
+pub(crate) enum Version {
     Legacy = 1,
     Restored = 2,
+    RestoredCsv = 3,
 }
 
 struct Header {
@@ -219,7 +223,8 @@ impl Header {
         let minor = u16::from_be_bytes([p[10], p[11]]);
         let version = match minor {
             1 => Version::Legacy,
-            2 if max_version == Version::Restored => Version::Restored,
+            2 if max_version != Version::Legacy => Version::Restored,
+            3 if max_version == Version::RestoredCsv => Version::RestoredCsv,
             _ => return Err(unsupported()),
         };
         if p[8..10] != [0; 2] || p[16..18] != 1_u16.to_be_bytes() || p[20..24] != [0; 4] {
@@ -397,7 +402,7 @@ fn check_manifest(version: Version, bytes: &[u8], payload: &[u8], limits: Limits
     let source = read_u32(bytes, 12)?;
     let mut total: usize = match version {
         Version::Legacy if matches!(source, 1..=3) => 0,
-        Version::Restored if source >= 2 => source as usize,
+        Version::Restored | Version::RestoredCsv if source >= 2 => source as usize,
         _ => return Err(payload_error()),
     };
     for n in 0..13 {

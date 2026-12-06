@@ -274,7 +274,7 @@ fn intents(connection: &Connection, budget: &mut Budget<'_>) -> Result<Vec<Write
     )
 }
 
-fn validate_months(months: &[String], cancel: &AtomicBool) -> Result<()> {
+pub(crate) fn validate_months(months: &[String], cancel: &AtomicBool) -> Result<()> {
     if months.len() > 120 {
         return Err(limit());
     }
