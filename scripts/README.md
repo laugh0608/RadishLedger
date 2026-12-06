@@ -173,6 +173,8 @@ Unix 父测试实际调度 11 个准备点和 7 个放弃 / 清理点的子进�
 
 `cargo test --locked --offline -p radishledger-core --lib restored_csv_` 覆盖 `0.3` 三段向量、1006 暂存与 1007 候选的提交前后强杀、按原任务续作及索引篡改。`cargo test --locked --offline -p radishledger-core --test bootstrap_process restored_csv_candidate` 从正常入口验证重选同一输入、独立保护和移除源文件后的跨进程重开。两者也随 `check-core.sh` 运行。[跨代验收](../docs/validation/portability-cases.md#519-恢复账簿-csv-历史的兼容与跨代样例)
 
+`cargo test --locked --offline -p radishledger-core selected_csv_upgrade` 覆盖已选库的来源校验、取消、事务强停、重开及再次归档。实际旧版兼容须另将 `M0_PREVIOUS_SELECTED_WORKER` 指向升级前构建并独立保存的宿主 worker，再运行 `cargo test --locked --offline -p radishledger-core --test bootstrap_process selected_csv_upgrade_previous_worker_refuses_new_layout -- --ignored`。用例会让旧程序先写入旧布局，再尝试读写新布局。目标为合成临时目录。[已选库升级验收](../docs/validation/portability-cases.md#520-已选恢复账簿受控升级)
+
 ### M0-E 新建归档文件
 
 `CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core --lib e15_ --jobs 4` 验证 Unix 宿主私有目录上的有界文件写入、回读认证、无覆盖发布、未定结果复核及独立 SQLCipher 暂存恢复。`restore_roundtrip` 在宿主机上从实际保存的 `0.2` 文件开始第一代独立恢复。两组都由 `check-core.sh` 执行。

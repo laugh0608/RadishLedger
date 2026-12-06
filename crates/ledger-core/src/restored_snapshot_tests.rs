@@ -402,6 +402,20 @@ fn restored_snapshot_rejects_unsettled_selection_and_preserves_the_legacy_layout
     fixture.materialize(&mut candidate);
     let host = fixture.host(&candidate);
     let target = target(&candidate);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let backup = {
+        let store = materialized::open(
+            &host.database(&target),
+            &candidate.key,
+            &candidate.ticket,
+            &candidate.device,
+            true,
+        )
+        .unwrap();
+        authenticated_backup(
+            materialized::capture(&store, &[], CANDIDATE_LIMITS, &flag(), |_| Ok(())).unwrap(),
+        )
+    };
     restore_store::test_sql(
         &host.database(&target),
         &candidate.key,
@@ -426,6 +440,13 @@ fn restored_snapshot_rejects_unsettled_selection_and_preserves_the_legacy_layout
         code(snapshot(&host, &selected)),
         "unsupported_snapshot_schema"
     );
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    assert_eq!(
+        code(host.write(&selected, |store| {
+            materialized::upgrade(store, &backup, &flag(), || Ok(()))
+        })),
+        "unsupported_schema"
+    );
     let write = new_write(id(1));
     assert_eq!(
         host.write(&selected, |store| store.commit(&write))
@@ -437,4 +458,139 @@ fn restored_snapshot_rejects_unsettled_selection_and_preserves_the_legacy_layout
         host.read_store(&selected).unwrap().outbox_count().unwrap(),
         1
     );
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[test]
+fn selected_csv_upgrade_checks_legacy_history_sources_and_exact_layout() {
+    let _kdf = crate::crypto::KDF_TESTS.lock().unwrap();
+    let bytes = format!(
+        "{HEADER}{ONE}{}{}",
+        ONE.replace("src-1", "src-2"),
+        ONE.replace("src-1", "src-3")
+    );
+    let fixture = Fixture::new(2, |store| seed_csv(store, 2, bytes.as_bytes()));
+    let mut candidate = Candidate::new(&fixture.stage).unwrap();
+    let ready = fixture.materialize(&mut candidate);
+    let inherited = ready.facts.imports.as_ref().unwrap();
+    let host = fixture.host(&candidate);
+    let selected = select(&host, &candidate);
+    let path = host.database(&selected.target);
+    let write = new_write(id(1));
+    host.write(&selected, |store| store.commit(&write)).unwrap();
+    let mut store = materialized::open(
+        &path,
+        &candidate.key,
+        &candidate.ticket,
+        &candidate.device,
+        false,
+    )
+    .unwrap();
+    let backup = authenticated_backup(snapshot(&host, &selected).unwrap());
+    let upgrade = |store: &mut Store| materialized::upgrade(store, &backup, &flag(), || Ok(()));
+    let sql = |s: &str| restore_store::test_sql(&path, &candidate.key, s).unwrap();
+    let pending = inherited
+        .rows
+        .iter()
+        .find(|row| row.record == 3)
+        .unwrap()
+        .intent
+        .as_ref()
+        .unwrap();
+    let restore_pending = format!(
+        "UPDATE archived_events SET id='{}' WHERE id='drift'",
+        pending.event_id
+    );
+    for (change, undo, expected) in [
+        (
+            "PRAGMA user_version=1002",
+            "PRAGMA user_version=1003",
+            "unsupported_schema",
+        ),
+        (
+            "CREATE TRIGGER extra AFTER UPDATE ON metadata BEGIN SELECT 1; END",
+            "DROP TRIGGER extra",
+            "csv_upgrade_layout",
+        ),
+        (
+            "UPDATE csv_sources SET source_id='drift' WHERE source_id='src-2'",
+            "UPDATE csv_sources SET source_id='src-2' WHERE source_id='drift'",
+            "materialization_mismatch",
+        ),
+        (
+            "UPDATE archived_events SET id='drift'",
+            restore_pending.as_str(),
+            "materialization_mismatch",
+        ),
+    ] {
+        sql(change);
+        assert_eq!(code(upgrade(&mut store)), expected);
+        assert_eq!(
+            restore_store::test_count(
+                &path,
+                &candidate.key,
+                "SELECT count(*) FROM sqlite_schema WHERE name='csv_context'"
+            )
+            .unwrap(),
+            0
+        );
+        sql(undo);
+    }
+    let cancel = flag();
+    let cancelled = materialized::upgrade(&mut store, &backup, &cancel, || {
+        assert_eq!(host.read_store(&selected)?.schema_version()?, 1003);
+        cancel.store(true, Ordering::Relaxed);
+        Ok(())
+    });
+    assert_eq!(code(cancelled), "cancelled");
+    assert_eq!(
+        materialized::selected_csv_storage(&store).unwrap(),
+        (1003, None)
+    );
+    let target = upgrade(&mut store).unwrap();
+    assert_ne!(target, inherited.source_target_id);
+    drop(store);
+    let reopened = host.read_store(&selected).unwrap();
+    assert_eq!(
+        materialized::selected_csv_storage(&reopened).unwrap(),
+        (1008, Some(target))
+    );
+    let after = snapshot(&host, &selected).unwrap();
+    assert_eq!(
+        after.encode(CANDIDATE_LIMITS, &flag()).unwrap().as_slice(),
+        backup
+            .contents
+            .encode(CANDIDATE_LIMITS, &flag())
+            .unwrap()
+            .as_slice()
+    );
+    let preview = materialized::preview(&reopened, bytes.as_bytes(), &mapping(), &flag()).unwrap();
+    assert!(
+        preview.rows[..2]
+            .iter()
+            .all(|r| matches!(r.source_match, SourceMatch::PreviouslyImported { .. }))
+    );
+    assert_eq!(after.facts.history.last().unwrap().view().intents, [write]);
+    sql(
+        "INSERT INTO csv_tasks SELECT 'synthetic',target_id,'test',X'00','input','mapping','{}','sample','ready',1,1,1 FROM csv_context",
+    );
+    assert_eq!(code(snapshot(&host, &selected)), "materialization_mismatch");
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn authenticated_backup(
+    contents: crate::archive_container::restored::RestoredContents,
+) -> Box<
+    crate::archive_container::restored::OpenedRestored<
+        crate::archive_container::restored::RestoredWrites,
+    >,
+> {
+    use crate::archive_container::restored;
+    let sealed = restored::seal(contents, PASSWORD, CANDIDATE_LIMITS, &flag()).unwrap();
+    let restored::Opened::Restored(backup) =
+        restored::open(sealed.as_bytes(), PASSWORD, CANDIDATE_LIMITS, &flag()).unwrap()
+    else {
+        panic!("expected a segmented backup");
+    };
+    backup
 }

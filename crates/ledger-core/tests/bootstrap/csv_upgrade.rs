@@ -97,6 +97,7 @@ fn csv_upgrade_preserves_original_book_receipt_and_outbox_across_process_death()
     save(&expense);
     let bytes = backup("archive-latest");
     let archived_facts = |input: &[u8]| {
+        let _guard = ARCHIVE_KDF.lock().unwrap();
         let archive =
             archive_container::open(input, password, CANDIDATE_LIMITS, &AtomicBool::new(false))
                 .unwrap();

@@ -184,7 +184,7 @@ impl Store {
         Ok(store)
     }
 
-    fn schema_version(&self) -> Result<i64> {
+    pub(crate) fn schema_version(&self) -> Result<i64> {
         self.connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(db_error)

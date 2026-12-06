@@ -16,6 +16,13 @@ use materialized_roundtrip::check_segment_indexes;
 use materialized_roundtrip::read_segments;
 pub(crate) use materialized_roundtrip::{inspect_restored_ready, prepare_restored, write_restored};
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "selected_csv_upgrade.rs"]
+mod selected_csv_upgrade;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) use selected_csv_upgrade::upgrade;
+
+const SELECTED_CSV_VERSION: i64 = 1008;
 const LEGACY_VERSION: i64 = 1002;
 const CAPTURE_VERSION: i64 = 1003;
 const RESTORED_VERSION: i64 = 1005;
@@ -92,8 +99,44 @@ pub(crate) fn supports_version(version: i64) -> bool {
 fn has_history_digest(version: i64) -> bool {
     matches!(
         version,
-        CAPTURE_VERSION | RESTORED_VERSION | RESTORED_CSV_VERSION
+        CAPTURE_VERSION | RESTORED_VERSION | RESTORED_CSV_VERSION | SELECTED_CSV_VERSION
     )
+}
+
+/// 当前布局只完成升级。归档必须对尚未支持捕获的活动任务显式报错。
+fn selected_csv_target(connection: &Connection) -> Result<String> {
+    let id: String = connection
+        .query_row(
+            "SELECT target_id FROM csv_context WHERE id=1 AND length(CAST(target_id AS BLOB))=32",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    valid_id(&id)?;
+    let unexpected: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM csv_context WHERE id!=1)
+             OR EXISTS(SELECT 1 FROM csv_tasks) OR EXISTS(SELECT 1 FROM csv_rows)
+             OR EXISTS(SELECT 1 FROM csv_batches)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if unexpected {
+        return Err(mismatch());
+    }
+    Ok(id)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn selected_csv_storage(store: &Store) -> Result<(i64, Option<String>)> {
+    let layout = version(&store.connection)?;
+    let target = if layout == SELECTED_CSV_VERSION {
+        Some(selected_csv_target(&store.connection)?)
+    } else {
+        None
+    };
+    Ok((layout, target))
 }
 
 fn bounded<T: Serialize>(
@@ -112,9 +155,21 @@ fn json_text<T: Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|_| mismatch())
 }
 
+fn recorded_target(connection: &Connection) -> Result<String> {
+    connection
+        .query_row(
+            "SELECT target FROM materialization WHERE id=1 AND length(CAST(target AS BLOB))<=4096",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_error)
+}
+
 fn binding(store: &Store, ticket: &Ticket, device: &str) -> Result<()> {
     let version = version(&store.connection)?;
     let matches_ticket = match ticket.version {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        Version::Legacy | Version::Restored if version == SELECTED_CSV_VERSION => true,
         Version::Legacy => matches!(version, LEGACY_VERSION | CAPTURE_VERSION),
         kind => version == segmented_layout(kind)?,
     };
@@ -123,14 +178,7 @@ fn binding(store: &Store, ticket: &Ticket, device: &str) -> Result<()> {
     }
     store.verify_bootstrap(ticket.target_id(), device)?;
     let connection = &store.connection;
-    let target: String = connection
-        .query_row(
-            "SELECT target FROM materialization WHERE id=1 AND length(CAST(target AS BLOB))<=4096",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(db_error)?;
-    if target != json_text(ticket)? {
+    if recorded_target(connection)? != json_text(ticket)? {
         return Err(mismatch());
     }
     let mut expected = BTreeSet::from(CONTENT_TABLES);
@@ -142,6 +190,9 @@ fn binding(store: &Store, ticket: &Ticket, device: &str) -> Result<()> {
     ]);
     if has_history_digest(version) {
         expected.extend(["archived_revisions", "archived_events"]);
+    }
+    if version == SELECTED_CSV_VERSION {
+        expected.extend(["csv_context", "csv_tasks", "csv_rows", "csv_batches"]);
     }
     let mut statement = connection
         .prepare("SELECT type, name FROM sqlite_schema WHERE sql IS NOT NULL")
@@ -659,8 +710,10 @@ pub(crate) fn inspect_ready(
     let tx = store.connection.unchecked_transaction().map_err(db_error)?;
     require_empty_queue(&tx)?;
     let layout = version(&tx)?;
-    if layout == CAPTURE_VERSION {
-        check_capture_columns(&tx, cancel)?;
+    match layout {
+        LEGACY_VERSION => {}
+        CAPTURE_VERSION => check_capture_columns(&tx, cancel)?,
+        _ => return Err(mismatch()),
     }
     let (history, expected) = read_history(
         &tx,

@@ -8,6 +8,9 @@ use zeroize::Zeroizing;
 mod worker;
 use worker::{finish, spawn_request, wait_at_marker};
 
+// 子进程各有自己的 KDF 门禁；本测试进程内的归档解封共用这把锁。
+static ARCHIVE_KDF: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn start(directory: &Path, run: &str, action: Value, pause: Option<&str>, secret: &[u8]) -> Child {
     start_request(directory, run, action, pause, None, secret)
 }
@@ -597,6 +600,9 @@ mod csv_upgrade;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[path = "bootstrap/restored_csv.rs"]
 mod restored_csv;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "bootstrap/selected_csv_upgrade.rs"]
+mod selected_csv_upgrade;
 
 #[test]
 fn local_book_reopens_receipts_transactions_and_balances_across_processes() {

@@ -15,12 +15,31 @@ use std::sync::atomic::AtomicBool;
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Operation {
-    ReadEntries { index: u32, sequence: i64 },
-    ReadMonth { month: String, sequence: i64 },
+    ReadEntries {
+        index: u32,
+        sequence: i64,
+    },
+    ReadMonth {
+        month: String,
+        sequence: i64,
+    },
     CsvReferences,
-    PreviewCsv { preview: csv::Request },
-    SaveLocal { command: LedgerCommand },
-    PrepareArchive { stage: String, archive_bytes: usize },
+    PreviewCsv {
+        preview: csv::Request,
+    },
+    SaveLocal {
+        command: LedgerCommand,
+    },
+    PrepareArchive {
+        stage: String,
+        archive_bytes: usize,
+    },
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    UpgradeCsvStorage {
+        input_directory: Option<PathBuf>,
+        stage: String,
+        archive_bytes: usize,
+    },
 }
 
 struct Receipt {
@@ -95,6 +114,12 @@ pub(super) fn inspect(
         report["activeQueueCount"] = json!(local.view().intents.len());
         report["candidate"] = json!(candidate);
         report["selection"] = json!(selection);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let (version, target) = materialized::selected_csv_storage(&store)?;
+            report["schemaVersion"] = json!(version);
+            report["csvTargetId"] = json!(target);
+        }
         let last_save = receipt.latest(&store)?;
         match store.local_book() {
             Ok(book) => book_report(&mut report, book, last_save),
@@ -144,6 +169,42 @@ pub(super) fn run(
         let digest = archive::prepare_restored(captured, directory, &stage, password)?;
         return Ok(report(json!({"ready":true,"digest":digest})));
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Operation::UpgradeCsvStorage {
+        input_directory,
+        stage,
+        archive_bytes,
+    } = operation
+    {
+        let (secret, password) = archive::credentials(input, archive_bytes)?;
+        return restore_selection::with_selected(directory, candidate, selection, |registration| {
+            registration.with_store(directory, secret, true, |mut store| {
+                Receipt::new(directory, candidate, selection, secret)?.latest(&store)?;
+                let cancel = AtomicBool::new(false);
+                let backup = archive::selected_upgrade_backup(
+                    input_directory.as_deref().unwrap_or(directory),
+                    &stage,
+                    password,
+                    &cancel,
+                )?;
+                let target = materialized::upgrade(&mut store, &backup, &cancel, || {
+                    interrupt(directory, Point::CsvUpgradePrepared, pause)
+                })?;
+                interrupt(directory, Point::CsvUpgradeCommitted, pause).map_err(|error| {
+                    crate::CoreError {
+                        code: "csv_upgrade_committed",
+                        message: "升级已提交，请重开已选账簿核对导入目标",
+                        ..error
+                    }
+                })?;
+                Ok(report(json!({
+                    "ready": true,
+                    "schemaVersion": store.schema_version()?,
+                    "csvTargetId": target
+                })))
+            })
+        });
+    }
     if let Operation::PreviewCsv { preview } = &operation {
         let input = preview.split(input)?;
         return restore_selection::with_selected(directory, candidate, selection, |registration| {
@@ -181,6 +242,10 @@ pub(super) fn run(
                     book_report(&mut content, book, Some(true));
                     content
                 }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                Operation::UpgradeCsvStorage { .. } => {
+                    unreachable!("upgrade input was already handled")
+                }
                 Operation::PrepareArchive { .. } | Operation::PreviewCsv { .. } => {
                     unreachable!("archive and CSV input was already handled")
                 }
@@ -195,7 +260,10 @@ fn interrupt(directory: &Path, point: Point, requested: Option<Point>) -> Result
         return Ok(());
     }
     files::publish(
-        &directory.join("restore-save-paused.json"),
+        &directory.join(match point {
+            Point::CsvUpgradePrepared | Point::CsvUpgradeCommitted => "restore-upgrade-paused.json",
+            _ => "restore-save-paused.json",
+        }),
         &encode(&json!({"point":point,"pid":std::process::id()}))?,
         true,
     )?;

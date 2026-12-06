@@ -82,6 +82,16 @@ pub(super) fn read_segments(
     limits: ArchiveLimits,
     budget: &mut Budget<'_>,
 ) -> Result<SegmentedHistory<Vec<Segment>>> {
+    // 升级保留原历史及其摘要。绑定的目标 Ticket 决定读取哪一种原始编码。
+    let layout = if layout == SELECTED_CSV_VERSION {
+        match json::<Ticket>(&recorded_target(connection)?)?.version {
+            Version::Legacy => CAPTURE_VERSION,
+            Version::Restored => RESTORED_VERSION,
+            Version::RestoredCsv => return Err(mismatch()),
+        }
+    } else {
+        layout
+    };
     if layout == RESTORED_VERSION {
         let (history, _) = history_record(connection, layout, limits, budget)?;
         let history: SegmentedHistory<Vec<Segment>> = json(&history)?;

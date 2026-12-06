@@ -36,7 +36,7 @@ pub(crate) fn check_local_save(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-fn read_capture(
+pub(super) fn read_capture(
     connection: &Connection,
     months: &[String],
     limits: ArchiveLimits,
@@ -66,6 +66,16 @@ fn read_capture(
     observe(CapturePoint::Established)?;
     check_capture_columns(connection, cancel)?;
     let mut segments = read_segments(connection, layout, limits, &mut budget)?.segments;
+    if layout == SELECTED_CSV_VERSION {
+        let target = selected_csv_target(connection)?;
+        if segments
+            .iter()
+            .filter_map(|s| s.view().imports)
+            .any(|i| i.source_target_id == target)
+        {
+            return Err(mismatch());
+        }
+    }
     charge_segments(&segments, &mut budget)?;
     let ledger = read_ledger(connection, &mut budget)?;
     let local = intents(connection, &mut budget)?;

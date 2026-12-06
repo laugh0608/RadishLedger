@@ -186,6 +186,24 @@ pub(super) fn restore_input(parent: &Path) -> Result<Vec<u8>> {
     )
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(super) fn selected_upgrade_backup(
+    directory: &Path,
+    stage: &str,
+    password: &[u8],
+    cancel: &AtomicBool,
+) -> Result<Box<archive_container::restored::OpenedRestored<RestoredWrites>>> {
+    use archive_container::restored::{self, Opened};
+    let input = restore_input(&stage_path(directory, stage)?)?;
+    match restored::open(&input, password, CANDIDATE_LIMITS, cancel)? {
+        Opened::Restored(backup) => Ok(backup),
+        Opened::Legacy(_) => Err(CoreError::new(
+            "csv_upgrade_backup",
+            "升级需要已选恢复账簿的分段备份",
+        )),
+    }
+}
+
 /// 用已保存归档核对升级前事实。选择锁与账簿锁由普通账簿入口持有至回执返回。
 pub(super) fn upgrade_from_backup(
     directory: &Path,
