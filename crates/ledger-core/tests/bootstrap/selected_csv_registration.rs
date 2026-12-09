@@ -433,10 +433,13 @@ fn selected_csv_survives_first_batch_process_death_and_resumes_after_pause() {
         .as_array_mut()
         .unwrap()
         .push(json!({"taskId":id(10),"firstRecord":3,"lastRecord":3,"imported":1,"skipped":0}));
-    tail["intentHistory"]
-        .as_array_mut()
-        .unwrap()
-        .push(last_intent);
+    let intents = tail["intentHistory"].as_array_mut().unwrap();
+    intents.push(last_intent);
+    intents.sort_by(|left, right| {
+        left["operationId"]
+            .as_str()
+            .cmp(&right["operationId"].as_str())
+    });
     // 第 3 行无来源 ID，提交后仍只保留第 2 行的来源绑定。
     assert_eq!(finished_history, expected_finished_history);
 

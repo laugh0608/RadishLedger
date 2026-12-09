@@ -108,16 +108,12 @@ pub(super) fn verify(
             "下载目录回读的文件与本次归档不一致",
         ));
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    archive_container::host::open(&actual, password, CANDIDATE_LIMITS, &AtomicBool::new(false))?;
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    archive_container::restored::open(
+    archive_container::restored::verify_readback(
         &actual,
         password,
         CANDIDATE_LIMITS,
         &AtomicBool::new(false),
-    )?;
-    Ok(())
+    )
 }
 
 pub(super) fn restored_report(contents: &logical_snapshot::Contents, ticket: &Ticket) -> Value {

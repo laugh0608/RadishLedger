@@ -29,7 +29,7 @@ fn target(connection: &Connection) -> Result<String> {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(db_error)?;
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     if version == snapshot_store::materialized::SELECTED_CSV_VERSION {
         return snapshot_store::materialized::selected_csv_target(connection);
     }

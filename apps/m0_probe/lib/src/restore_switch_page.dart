@@ -9,6 +9,7 @@ import 'archive_form.dart';
 import 'bootstrap.dart';
 import 'bootstrap_selection.dart';
 import 'csv_preview_page.dart';
+import 'csv_tasks_page.dart';
 import 'internal_ledger.dart';
 import 'local_book.dart';
 import 'monthly_summary.dart';
@@ -565,6 +566,17 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
     if (mounted) await _run((_) async {});
   }
 
+  Future<void> _openCsvImport() async {
+    final location = _location!;
+    _stop();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => CsvTasksPage(ledger: _ledger, location: location),
+      ),
+    );
+    if (mounted) await _run((_) async {});
+  }
+
   List<Widget> _originalCredential() => [
     TextField(
       controller: _credential,
@@ -661,6 +673,9 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
                     readMonth: _readMonth,
                     export: _export,
                     openCsvPreview: _openCsvPreview,
+                    openCsvImport: _schemaVersion == 1008
+                        ? _openCsvImport
+                        : null,
                   )
                 else ...[
                   const Text('账户或分类超过内部记账界面的 256 项上限。仍可核对账务和新建归档。'),

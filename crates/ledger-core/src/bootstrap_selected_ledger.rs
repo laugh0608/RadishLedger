@@ -9,7 +9,7 @@ use crate::archive_container::{
 use crate::bootstrap_files as files;
 use crate::crypto::{self, Envelope, Secret};
 use crate::csv_import::mobile as csv;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 use crate::store::ImportPoint;
 use crate::store::{Store, local_ledger::BookView, snapshot_store::materialized};
 use serde::Deserialize;
@@ -32,7 +32,7 @@ pub enum Operation {
     PreviewCsv {
         preview: csv::Request,
     },
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     CsvImport {
         operation: csv::import::Operation,
     },
@@ -232,8 +232,18 @@ pub(super) fn run(
             })
         });
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     if let Operation::CsvImport { operation } = &operation {
+        #[cfg(target_os = "android")]
+        if matches!(
+            operation,
+            csv::import::Operation::Publish { .. } | csv::import::Operation::Pause { .. }
+        ) {
+            return Err(crate::CoreError::new(
+                "unsupported_selected_csv_operation",
+                "此入口只支持核对和登记 CSV 任务",
+            ));
+        }
         return restore_selection::with_selected(directory, candidate, selection, |registration| {
             registration.with_store(
                 directory,
@@ -312,7 +322,7 @@ pub(super) fn run(
                 Operation::UpgradeCsvStorage { .. } => {
                     unreachable!("selected CSV upgrade was already handled")
                 }
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                #[cfg(not(target_os = "ios"))]
                 Operation::CsvImport { .. } => {
                     unreachable!("selected CSV operation was already handled")
                 }

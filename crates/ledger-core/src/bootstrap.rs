@@ -654,7 +654,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
     }
     let limit = match request.action {
         Action::InspectCsvInput { .. } => csv_import::MAX_INPUT_BYTES,
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(target_os = "ios"))]
         Action::SelectedLedger {
             operation:
                 selected_ledger::Operation::CsvImport {

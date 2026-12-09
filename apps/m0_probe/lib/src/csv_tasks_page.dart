@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'bootstrap.dart';
+import 'bootstrap_selection.dart';
 import 'csv_preview_page.dart';
 import 'internal_ledger.dart';
 import 'restore_archive.dart';
@@ -26,10 +27,12 @@ class _CsvTasksPageState extends State<CsvTasksPage>
   bool _more = false;
   bool _busy = false;
   bool _picking = false;
+  bool _authenticating = false;
   bool _picked = false;
   int _epoch = 0;
   String? _message;
   LedgerIdentity get _identity => widget.location.identity!;
+  ActiveRestoreSelection? get _selection => widget.location.selection;
 
   @override
   void initState() {
@@ -39,13 +42,20 @@ class _CsvTasksPageState extends State<CsvTasksPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed && !_picking) {
+    if (state != AppLifecycleState.resumed &&
+        state != AppLifecycleState.detached &&
+        !_picking &&
+        !(_authenticating && state == AppLifecycleState.inactive)) {
       setState(_lock);
     }
   }
 
   void _lock() {
     _epoch++;
+    if (_authenticating) {
+      _authenticating = false;
+      unawaited(_cancelAuthentication());
+    }
     _credential.clear();
     _password.clear();
     _picked = false;
@@ -54,6 +64,14 @@ class _CsvTasksPageState extends State<CsvTasksPage>
     _tasks = [];
     _more = false;
     _message = null;
+  }
+
+  Future<void> _cancelAuthentication() async {
+    try {
+      await widget.ledger.service.platform.cancel();
+    } catch (_) {
+      if (mounted) setState(() => _message = '无法停止等待系统认证。');
+    }
   }
 
   @override
@@ -77,7 +95,10 @@ class _CsvTasksPageState extends State<CsvTasksPage>
     } catch (e) {
       if (mounted && epoch == _epoch) {
         _message = e is BootstrapFailure
-            ? e.message ?? e.code
+            ? switch (e.code) {
+                'user_cancelled' || 'interrupted' => '已取消本次认证。',
+                _ => e.message ?? e.code,
+              }
             : '无法完成操作，请重新核对原任务。';
       }
     } finally {
@@ -110,20 +131,71 @@ class _CsvTasksPageState extends State<CsvTasksPage>
   Future<Map<String, dynamic>> _call(
     Map<String, Object?> operation,
     Uint8List input,
-  ) => _result(widget.ledger.csvImport(_identity, _unlock, operation, input));
+  ) async {
+    final selection = _selection;
+    if (selection == null) {
+      return _result(
+        widget.ledger.csvImport(_identity, _unlock, operation, input),
+      );
+    }
+    final report = await _result(
+      widget.ledger.service.core(
+        selection.action({'kind': 'csvImport', 'operation': operation}),
+        input,
+      ),
+    );
+    if (!selection.matches(report)) {
+      throw const BootstrapFailure('selection_changed');
+    }
+    return report;
+  }
+
+  Future<Uint8List> _authenticate(ActiveRestoreSelection selection) async {
+    _authenticating = true;
+    try {
+      return await widget.ledger.service.platform.read(
+        selection.candidate,
+        selection.generation,
+      );
+    } finally {
+      _authenticating = false;
+    }
+  }
 
   Future<void> _load({bool next = false}) => _run((epoch) async {
-    final input = _take(_credential);
+    final selection = _selection;
+    final input = selection == null
+        ? _take(_credential)
+        : await _authenticate(selection);
     try {
-      final report = await _result(
-        widget.ledger.unlock(
-          widget.location,
-          _unlock,
-          Uint8List.fromList(input),
-          includeLedger: true,
-        ),
-      );
       _check(epoch);
+      final report = selection == null
+          ? await _result(
+              widget.ledger.unlock(
+                widget.location,
+                _unlock,
+                Uint8List.fromList(input),
+                includeLedger: true,
+              ),
+            )
+          : await _result(
+              widget.ledger.service.core({
+                'kind': 'openSelectedRestore',
+                'candidate': selection.candidate,
+                'selection': selection.id,
+              }, Uint8List.fromList(input)),
+            );
+      _check(epoch);
+      if (selection != null &&
+          (!selection.matches(report) ||
+              report['schemaVersion'] != 1008 ||
+              !BootstrapSelection.validIdentity(report['csvTargetId']))) {
+        throw const BootstrapFailure(
+          'selection_changed',
+          null,
+          '活动账簿或导入目标已有变化，请重新打开账簿。',
+        );
+      }
       final version = report['schemaVersion'] as int;
       _version = version;
       if (version == 1) return;
@@ -141,6 +213,14 @@ class _CsvTasksPageState extends State<CsvTasksPage>
       // 新一页仅保留当前页，重新核对总是回到第一页。
       _tasks = List<Map<String, dynamic>>.from(page['tasks']);
       _more = page['more'] as bool;
+    } catch (_) {
+      if (selection != null && mounted && epoch == _epoch) {
+        _target = null;
+        _version = null;
+        _tasks = [];
+        _more = false;
+      }
+      rethrow;
     } finally {
       input.fillRange(0, input.length, 0);
     }
@@ -248,7 +328,9 @@ class _CsvTasksPageState extends State<CsvTasksPage>
       setState(
         () => _message = registered == null
             ? '重新解锁可核对已登记任务及下一批起点。'
-            : '已登记任务 $registered。重新解锁后可发布第一批。',
+            : _selection == null
+            ? '已登记任务 $registered。重新解锁后可发布第一批。'
+            : '已登记任务 $registered。可重新解锁核对，或返回账簿保存归档。',
       );
     }
   }
@@ -265,7 +347,8 @@ class _CsvTasksPageState extends State<CsvTasksPage>
   );
   @override
   Widget build(BuildContext context) {
-    final unlockedInput = !_busy && _credential.text.isNotEmpty;
+    final selected = _selection != null;
+    final unlockedInput = !_busy && (selected || _credential.text.isNotEmpty);
     return Scaffold(
       appBar: AppBar(title: const Text('CSV 导入任务')),
       body: SafeArea(
@@ -276,23 +359,25 @@ class _CsvTasksPageState extends State<CsvTasksPage>
             if (_message != null)
               Semantics(liveRegion: true, child: Text(_message!)),
             if (_busy) const LinearProgressIndicator(),
-            _secret(
-              _credential,
-              _unlock == LedgerUnlock.password ? '本地口令' : '恢复材料',
-            ),
-            TextButton(
-              onPressed: _busy
-                  ? null
-                  : () => setState(() {
-                      _credential.clear();
-                      _unlock = _unlock == LedgerUnlock.password
-                          ? LedgerUnlock.recovery
-                          : LedgerUnlock.password;
-                    }),
-              child: Text(
-                _unlock == LedgerUnlock.password ? '使用恢复材料' : '使用本地口令',
+            if (!selected) ...[
+              _secret(
+                _credential,
+                _unlock == LedgerUnlock.password ? '本地口令' : '恢复材料',
               ),
-            ),
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => setState(() {
+                        _credential.clear();
+                        _unlock = _unlock == LedgerUnlock.password
+                            ? LedgerUnlock.recovery
+                            : LedgerUnlock.password;
+                      }),
+                child: Text(
+                  _unlock == LedgerUnlock.password ? '使用恢复材料' : '使用本地口令',
+                ),
+              ),
+            ],
             OutlinedButton(
               onPressed: unlockedInput ? () => _load() : null,
               child: const Text('核对账簿与任务'),
@@ -331,7 +416,7 @@ class _CsvTasksPageState extends State<CsvTasksPage>
                   Text(
                     '下一批从第 ${task['nextRecord']} 条开始，每批最多 ${task['batchSize']} 条。',
                   ),
-                  if (task['state'] == 'ready') ...[
+                  if (!selected && task['state'] == 'ready') ...[
                     FilledButton(
                       onPressed: unlockedInput ? () => _change(task) : null,
                       child: const Text('发布下一批'),
@@ -342,7 +427,7 @@ class _CsvTasksPageState extends State<CsvTasksPage>
                           : null,
                       child: const Text('暂停任务'),
                     ),
-                  ] else
+                  ] else if (!selected)
                     OutlinedButton(
                       onPressed: unlockedInput
                           ? () => _change(task, paused: false)

@@ -526,5 +526,21 @@ void main() {
     expect(find.text('选择升级前备份'), findsNothing);
     expect(find.text('净资产 ¥12.34'), findsWidgets);
     expect(find.text('本机待发送意图 1'), findsOneWidget);
+
+    final tasks = find.text('CSV 导入任务');
+    await Scrollable.ensureVisible(tester.element(tasks), alignment: 0.5);
+    await tester.pump();
+    await tester.tap(tasks.hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, '本地口令'), findsNothing);
+    cancelNextRead = true;
+    await _tap(tester, '核对账簿与任务');
+    await _until(tester, () => find.text('已取消本次认证。').evaluate().isNotEmpty);
+    expect(find.text('新建 CSV 导入任务'), findsNothing);
+    await _tap(tester, '核对账簿与任务');
+    await _until(tester, () => find.text('当前页没有已登记任务。').evaluate().isNotEmpty);
+    await _tap(tester, '新建 CSV 导入任务');
+    await tester.pumpAndSettle();
+    expect(find.text('选择 CSV 文件'), findsOneWidget);
   });
 }
