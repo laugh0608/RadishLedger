@@ -13,7 +13,7 @@ mod tests;
 pub const MAX_BATCH: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ImportPoint {
+pub(crate) enum ImportPoint {
     AfterFact,
     AfterSource,
     BeforeProgress,
@@ -567,15 +567,11 @@ impl Store {
         first: usize,
         limits: crate::archive_container::Limits,
         cancel: &AtomicBool,
+        observe: impl FnMut(ImportPoint) -> Result<()>,
     ) -> Result<Batch> {
-        self.publish_csv_checked(
-            target,
-            task,
-            first,
-            cancel,
-            |_| Ok(()),
-            |tx| Self::check_csv_archive(tx, limits, cancel),
-        )
+        self.publish_csv_checked(target, task, first, cancel, observe, |tx| {
+            Self::check_csv_archive(tx, limits, cancel)
+        })
     }
 
     #[cfg(test)]

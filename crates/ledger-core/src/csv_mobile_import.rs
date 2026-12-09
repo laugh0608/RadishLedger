@@ -5,6 +5,7 @@ use crate::archive_container::{
     restored::{RestoredContents, RestoredSegment},
 };
 use crate::csv_import::{Decision, Prepared};
+use crate::store::ImportPoint;
 use crate::store::snapshot_store::materialized;
 use std::sync::atomic::AtomicBool;
 
@@ -72,6 +73,7 @@ impl Operation {
         store: &mut Store,
         bytes: &[u8],
         selected: Option<(&str, &str)>,
+        observe_publish: impl FnMut(ImportPoint) -> Result<()>,
     ) -> Result<Value> {
         let cancel = AtomicBool::new(false);
         match self {
@@ -97,6 +99,7 @@ impl Operation {
                     *first,
                     CANDIDATE_LIMITS,
                     &cancel,
+                    observe_publish,
                 )?;
                 Ok(json!({"batch":batch,"task":store.csv_task(target,task)?}))
             }

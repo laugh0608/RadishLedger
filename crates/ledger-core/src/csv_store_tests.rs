@@ -72,7 +72,7 @@ fn mobile_registration_rechecks_same_file_and_progress_before_writing() {
         input.extend(serde_json::to_vec(&payload).unwrap());
         serde_json::from_value::<Operation>(op)
             .unwrap()
-            .run(store, &input, None)
+            .run(store, &input, None, |_| Ok(()))
     };
     let old = call(&mut store, 901, None, None, 0).unwrap();
     let review = call(&mut store, 900, None, None, 0).unwrap();
@@ -93,9 +93,9 @@ fn mobile_registration_rechecks_same_file_and_progress_before_writing() {
         task: id(900),
         first: 1,
     };
-    publish().run(&mut store, &[], None).unwrap();
+    publish().run(&mut store, &[], None, |_| Ok(())).unwrap();
     assert_eq!(
-        publish().run(&mut store, &[], None).unwrap()["batch"]["replayed"],
+        publish().run(&mut store, &[], None, |_| Ok(())).unwrap()["batch"]["replayed"],
         true
     );
     assert_eq!(
@@ -132,7 +132,14 @@ fn archivable_csv_rolls_back_at_the_cumulative_record_limit() {
     assert_eq!(counts(&store), (0, 0, 0, 0, 0));
     assert_eq!(
         store
-            .publish_archivable_csv_batch(&task.target_id, &task.id, 1, budget(12), &cancel)
+            .publish_archivable_csv_batch(
+                &task.target_id,
+                &task.id,
+                1,
+                budget(12),
+                &cancel,
+                |_| Ok(())
+            )
             .unwrap_err()
             .code,
         "archive_limit"
@@ -140,7 +147,14 @@ fn archivable_csv_rolls_back_at_the_cumulative_record_limit() {
     assert_eq!(counts(&store), (0, 0, 0, 0, 0));
     assert_eq!(store.csv_task(&task.target_id, &task.id).unwrap(), task);
     store
-        .publish_archivable_csv_batch(&task.target_id, &task.id, 1, budget(13), &cancel)
+        .publish_archivable_csv_batch(
+            &task.target_id,
+            &task.id,
+            1,
+            budget(13),
+            &cancel,
+            |_| Ok(()),
+        )
         .unwrap();
     assert_eq!(counts(&store), (1, 1, 1, 1, 1));
 }

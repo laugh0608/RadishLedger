@@ -66,6 +66,8 @@ pub enum Point {
     LocalSaveCommitted,
     CsvUpgradePrepared,
     CsvUpgradeCommitted,
+    SelectedCsvBatchPrepared,
+    SelectedCsvBatchCommitted,
     RestoreSwitchPending,
     RestoreSwitchPublished,
     SelectedSavePrepared,
@@ -921,7 +923,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         if store.fixture_digest()?.is_some() {
             return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
         }
-        let mut report = operation.run(&mut store, input, None)?;
+        let mut report = operation.run(&mut store, input, None, |_| Ok(()))?;
         report["vault"] = json!(b.vault);
         report["device"] = json!(b.device);
         report["ready"] = json!(true);

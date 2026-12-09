@@ -600,7 +600,7 @@ fn authenticated_backup(
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[test]
-fn selected_csv_registration_rolls_back_if_complete_archive_exceeds_budget() {
+fn selected_csv_registration_and_publication_preserve_archive_budget() {
     let _kdf = crate::crypto::KDF_TESTS.lock().unwrap();
     let fixture = Fixture::new(1, |store| {
         store.add_account(&id(1), "cash", "合成现金").unwrap();
@@ -633,7 +633,85 @@ fn selected_csv_registration_rolls_back_if_complete_archive_exceeds_budget() {
         let rows = store.csv_task_rows(&target, &task.id)?;
         assert_eq!(save(store, CANDIDATE_LIMITS)?, task);
         assert_eq!(store.csv_task_rows(&target, &task.id)?, rows);
+
+        let tight = crate::archive_container::Limits {
+            records: 13,
+            ..CANDIDATE_LIMITS
+        };
+        // 这个读取预算容纳已登记的库，发布后的事实、来源和回执超限。
+        materialized::capture(store, &[], tight, &cancel, |_| Ok(()))?;
+        let assert_pending = |store: &Store| -> Result<()> {
+            assert_eq!(store.csv_task(&target, &task.id)?, task);
+            assert_eq!(store.csv_task_rows(&target, &task.id)?, rows);
+            assert_eq!(store.sequence()?, 0);
+            assert_eq!(store.outbox_count()?, 0);
+            Ok(())
+        };
+        assert_eq!(
+            code(
+                store.publish_archivable_csv_batch(
+                    &target,
+                    &task.id,
+                    1,
+                    tight,
+                    &cancel,
+                    |_| Ok(())
+                )
+            ),
+            "snapshot_limit"
+        );
+        assert_pending(store)?;
+        assert_eq!(
+            code(store.publish_archivable_csv_batch(
+                &target,
+                &task.id,
+                1,
+                CANDIDATE_LIMITS,
+                &cancel,
+                |point| {
+                    if point == crate::store::ImportPoint::BeforeCommit {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    Ok(())
+                },
+            )),
+            "cancelled"
+        );
+        cancel.store(false, Ordering::Relaxed);
+        assert_pending(store)?;
+        let batch = store.publish_archivable_csv_batch(
+            &target,
+            &task.id,
+            1,
+            CANDIDATE_LIMITS,
+            &cancel,
+            |_| Ok(()),
+        )?;
+        assert_eq!(batch.imported, 1);
+        assert!(!batch.replayed);
+        assert_eq!(store.outbox_count()?, 1);
+        assert_eq!(store.csv_task(&target, &task.id)?.next_record, 2);
+
         Ok(())
     })
     .unwrap();
+    // 实际来源索引偏离本段已导入行后，捕获必须拒绝。
+    let path = host.database(&target(&candidate));
+    restore_store::test_sql(
+        &path,
+        &candidate.key,
+        "UPDATE csv_sources SET source_id='wrong-source'",
+    )
+    .unwrap();
+    let store = host.read_store(&selected).unwrap();
+    assert_eq!(
+        code(materialized::capture(
+            &store,
+            &[],
+            CANDIDATE_LIMITS,
+            &cancel,
+            |_| Ok(())
+        )),
+        "materialization_mismatch"
+    );
 }

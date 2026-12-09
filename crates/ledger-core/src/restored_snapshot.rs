@@ -97,7 +97,6 @@ pub(super) fn read_capture(
     charge_segments(&segments, &mut budget)?;
     let ledger = read_ledger(connection, &mut budget)?;
     let local = intents(connection, &mut budget)?;
-    check_segment_indexes(connection, &segments, &local, &mut budget)?;
 
     budget.row()?;
     let current = RestoredWrites {
@@ -117,23 +116,22 @@ pub(super) fn read_capture(
             return Err(mismatch());
         }
         let imports = imports(connection, layout, &mut budget).map_err(capture_error)?;
-        if !imports.batches.is_empty()
-            || imports
-                .tasks
-                .iter()
-                .any(|t| t.state != crate::csv_import::TaskState::Ready || t.next_record != 1)
-            || imports
-                .rows
-                .iter()
-                .any(|r| r.outcome != ImportOutcome::Pending)
-            || (imports.tasks.is_empty() && !imports.rows.is_empty())
-        {
+        if imports.tasks.is_empty() && (!imports.rows.is_empty() || !imports.batches.is_empty()) {
             return Err(mismatch());
         }
         (!imports.tasks.is_empty()).then_some(imports)
     } else {
         None
     };
+    check_segment_indexes(
+        connection,
+        &segments,
+        &current.intent_history,
+        imports
+            .as_ref()
+            .map_or(&[], |history| history.sources.as_slice()),
+        &mut budget,
+    )?;
     let contents = if let Some(imports) = imports {
         let mut segments: Vec<_> = segments.into_iter().map(Into::into).collect();
         append_restored(

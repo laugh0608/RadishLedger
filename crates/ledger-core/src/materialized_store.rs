@@ -454,10 +454,10 @@ pub(crate) fn write(
                 selected: &facts.selected,
                 candidates: &facts.candidates,
             },
-            indexes: IdentityIndexes::collect([(
-                &facts.intent_history[..],
-                facts.imports.as_ref(),
-            )]),
+            indexes: IdentityIndexes::collect(
+                [(&facts.intent_history[..], facts.imports.as_ref())],
+                &[],
+            ),
             history: std::str::from_utf8(&encoded).map_err(|_| mismatch())?,
             digest: crate::crypto::hex(&digest(source, limits, cancel)?),
         },
@@ -800,6 +800,7 @@ struct IdentityIndexes<'a> {
 impl<'a> IdentityIndexes<'a> {
     fn collect(
         segments: impl IntoIterator<Item = (&'a [Write], Option<&'a ImportHistory>)>,
+        local_sources: &'a [Source],
     ) -> Self {
         let mut indexes = Self::default();
         for (intents, imports) in segments {
@@ -813,6 +814,7 @@ impl<'a> IdentityIndexes<'a> {
                 indexes.sources.extend(&history.sources);
             }
         }
+        indexes.sources.extend(local_sources);
         indexes.sources.sort_unstable_by(|a, b| {
             (&a.namespace, &a.source_id).cmp(&(&b.namespace, &b.source_id))
         });
@@ -838,7 +840,7 @@ fn check_indexes(
     check_identity_indexes(
         connection,
         layout,
-        &IdentityIndexes::collect([(&history.intents[..], imports)]),
+        &IdentityIndexes::collect([(&history.intents[..], imports)], &[]),
         local,
         budget,
     )

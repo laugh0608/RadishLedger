@@ -365,9 +365,9 @@ fn imports(
             })
         },
     )?;
-    // 1008 在登记阶段只有继承来源，捕获者单独核对其完整索引。
     let sources = if version == materialized::SELECTED_CSV_VERSION {
-        Vec::new()
+        // 恢复库的来源索引还包含继承段。本段来源只归属于本段已导入的行。
+        published_import_sources(&tasks, &rows, budget.cancel)?
     } else {
         collect(
             connection,
@@ -412,6 +412,41 @@ fn imports(
         read_undos(connection, &mut history, budget)?;
     }
     Ok(history)
+}
+
+fn published_import_sources(
+    tasks: &[ImportTask],
+    rows: &[ImportRow],
+    cancel: &AtomicBool,
+) -> Result<Vec<Source>> {
+    let namespaces: BTreeMap<_, _> = tasks
+        .iter()
+        .map(|task| (task.id.as_str(), task.mapping.source_namespace.as_str()))
+        .collect();
+    let mut sources = BTreeMap::new();
+    for row in rows {
+        cancelled(cancel)?;
+        let Some(source_id) = row
+            .source_id
+            .as_deref()
+            .filter(|_| row.outcome == ImportOutcome::Imported)
+        else {
+            continue;
+        };
+        let namespace = *namespaces.get(row.task_id.as_str()).ok_or_else(corrupt)?;
+        let intent = row.intent.as_ref().ok_or_else(corrupt)?;
+        let source = Source {
+            namespace: namespace.to_owned(),
+            source_id: source_id.to_owned(),
+            event: intent.event.clone().ok_or_else(corrupt)?,
+            event_id: intent.event_id.clone(),
+            revision_id: intent.revision_id.clone(),
+        };
+        if sources.insert((namespace, source_id), source).is_some() {
+            return Err(corrupt());
+        }
+    }
+    Ok(sources.into_values().collect())
 }
 
 fn read_undos(
