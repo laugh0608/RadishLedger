@@ -1,4 +1,4 @@
-//! E-RESTORE 宿主候选：独占的加密暂存，不提供活动发布或日常写入能力。
+//! E-RESTORE 独占加密暂存，不提供活动发布或日常写入能力。
 use crate::archive_container::{self, Limits, OpenedArchive, Version};
 use crate::logical_snapshot::Contents;
 use crate::store::{
@@ -80,9 +80,9 @@ mod ticket_version {
 }
 
 fn input_version(input: &[u8]) -> Result<Version> {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     let maximum = Version::Restored;
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     let maximum = Version::RestoredCsv;
     Version::read_minor(input, maximum).ok_or_else(unsupported_version)
 }
@@ -117,7 +117,7 @@ impl Ticket {
         Ok(())
     }
     pub(crate) fn validate(&self) -> Result<()> {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(target_os = "ios")]
         if self.version == Version::RestoredCsv {
             return Err(unsupported_version());
         }

@@ -114,6 +114,21 @@ class RestoreArchive {
         )) {
       throw const BootstrapFailure('invalid_response');
     }
+    final ticket = report['ticket'];
+    if (ticket is Map && ticket['restored'] == 3) {
+      final csv = report['csvHistory'];
+      if (csv is! Map ||
+          const [
+            'segments',
+            'tasks',
+            'pausedTasks',
+            'sources',
+            'pendingRows',
+            'batches',
+          ].any((field) => csv[field] is! int || (csv[field] as int) < 0)) {
+        throw const BootstrapFailure('invalid_response');
+      }
+    }
     return report;
   }
 

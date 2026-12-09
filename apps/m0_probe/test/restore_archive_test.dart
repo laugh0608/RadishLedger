@@ -11,19 +11,29 @@ import 'package:radishledger_probe/src/restore_archive.dart';
 import 'package:radishledger_probe/src/restore_candidate.dart';
 import 'package:radishledger_probe/src/restore_page.dart';
 
-({List<int> cipher, String password}) _fixture() {
+({List<int> cipher, String password}) _fixture({bool restoredCsv = false}) {
+  final name = restoredCsv
+      ? 'archive-restored-csv-review-vector.json'
+      : 'archive-container-review-inputs.json';
   final vector = jsonDecode(
-    File(
-      '../../docs/validation/archive-container-review-inputs.json',
-    ).readAsStringSync(),
+    File('../../docs/validation/$name').readAsStringSync(),
   );
-  final hex = vector['cryptoExpected']['archiveHex'] as String;
+  final hex =
+      (restoredCsv ? vector['output'] : vector['cryptoExpected'])['archiveHex']
+          as String;
   return (
     cipher: [
       for (int i = 0; i < hex.length; i += 2)
         int.parse(hex.substring(i, i + 2), radix: 16),
     ],
-    password: vector['baseInput']['passwordUtf8'] as String,
+    password: restoredCsv
+        ? jsonDecode(
+                File(
+                  '../../docs/validation/archive-restored-csv-review-input.json',
+                ).readAsStringSync(),
+              )['baseInput']['passwordUtf8']
+              as String
+        : vector['baseInput']['passwordUtf8'] as String,
   );
 }
 
@@ -52,6 +62,94 @@ Future<void> _until(WidgetTester tester, bool Function() done) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('三段 CSV 归档核对历史，清理暂存后仍可重开只读候选', (tester) async {
+    tester.view.physicalSize = const Size(1000, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final root = Directory.systemTemp.createTempSync('rl_restore_csv_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final ledger = InternalLedger(root.path, const SystemProtection());
+    final (:cipher, :password) = _fixture(restoredCsv: true);
+    final stage = 'archive-${'3' * 32}';
+    final input = Directory('${root.path}/$stage');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    Uint8List? key;
+    messenger.setMockMethodCallHandler(archivePicker, (_) async => true);
+    messenger.setMockMethodCallHandler(archiveInput, (_) async {
+      input.createSync();
+      File('${input.path}/source.rla').writeAsBytesSync(cipher);
+      return {'directory': root.path, 'stage': stage};
+    });
+    messenger.setMockMethodCallHandler(SystemProtection.channel, (call) async {
+      if (call.method == 'capabilities') return {'supported': true};
+      if (call.method == 'createRestoreCandidate') {
+        key = Uint8List.fromList(call.arguments['secret'] as Uint8List);
+        return {'created': true};
+      }
+      expect(call.method, 'read');
+      final secret = key;
+      if (secret == null) throw PlatformException(code: 'item_missing');
+      return secret;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(archivePicker, null);
+      messenger.setMockMethodCallHandler(archiveInput, null);
+      messenger.setMockMethodCallHandler(SystemProtection.channel, null);
+      key?.fillRange(0, 32, 0);
+    });
+    Future<void> openPage() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RestorePage(ledger: ledger, protectionAvailable: true),
+        ),
+      );
+      await _until(
+        tester,
+        () => find.byType(LinearProgressIndicator).evaluate().isEmpty,
+      );
+    }
+
+    void expectHistory() {
+      expect(find.text('净资产 ¥88.00'), findsOneWidget);
+      expect(find.text('CSV 历史 · 归档 3 段 · 来源 2 条'), findsOneWidget);
+      expect(find.text('任务 3 项 · 暂停 1 项 · 待处理 1 行'), findsOneWidget);
+      expect(find.text('批次回执 3 条'), findsOneWidget);
+    }
+
+    await openPage();
+    await _tap(tester, '选择本机归档');
+    await _until(tester, () => find.byType(TextField).evaluate().isNotEmpty);
+    await tester.enterText(find.byType(TextField), password);
+    await _tap(tester, '恢复到空暂存并核对');
+    await _until(tester, () => find.text('恢复暂存已核对').evaluate().isNotEmpty);
+    expectHistory();
+    await tester.enterText(find.byType(TextField), password);
+    await _tap(tester, '准备候选账簿');
+    await _until(
+      tester,
+      () =>
+          !input.existsSync() && find.text('候选账簿已解锁并核对').evaluate().isNotEmpty,
+    );
+    expect(find.text('此候选账簿仅可核对。'), findsOneWidget);
+    expect(find.text('核对并切换活动账簿'), findsNothing);
+    final candidate = (await tester.runAsync(
+      () => RestoreCandidate.locate(ledger),
+    ))!;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await openPage();
+    await _tap(tester, '解锁候选账簿');
+    await _until(tester, () => find.text('此候选账簿仅可核对。').evaluate().isNotEmpty);
+    expectHistory();
+    expect(find.text('候选编号 ${candidate.id.substring(0, 12)}'), findsOneWidget);
+    expect(find.text('新发送队列为空。原活动账簿仍保留。'), findsOneWidget);
+    expect(find.text('核对并切换活动账簿'), findsNothing);
+    expect(
+      await tester.runAsync(() async => (await ledger.locate()).state),
+      InternalLedgerState.empty,
+    );
+  });
   testWidgets('系统选择取消、独立向量恢复、错口令及后台收回暂存', (tester) async {
     final root = Directory.systemTemp.createTempSync('rl_restore_');
     addTearDown(() => root.deleteSync(recursive: true));

@@ -6,6 +6,7 @@ use crate::archive_container::{
 };
 use crate::bootstrap_files::{self, io_error};
 use crate::crypto::Secret;
+use crate::csv_import::TaskState;
 use crate::logical_snapshot;
 use crate::restore_stage::{Task, Ticket};
 use crate::store::DbKey;
@@ -150,6 +151,32 @@ pub(super) fn roundtrip_report<R: RestoredSegment>(
         &contents.verification,
         ticket,
     );
+    if R::VERSION == Version::RestoredCsv {
+        let (mut tasks, mut paused, mut sources, mut pending, mut batches) = (0, 0, 0, 0, 0);
+        for imports in facts
+            .history
+            .iter()
+            .filter_map(|segment| segment.view().imports)
+        {
+            tasks += imports.tasks.len();
+            paused += imports
+                .tasks
+                .iter()
+                .filter(|task| task.state == TaskState::Cancelled)
+                .count();
+            sources += imports.sources.len();
+            pending += imports
+                .rows
+                .iter()
+                .filter(|row| row.outcome == logical_snapshot::ImportOutcome::Pending)
+                .count();
+            batches += imports.batches.len();
+        }
+        result["csvHistory"] = json!({
+            "segments":facts.history.len(), "tasks":tasks, "pausedTasks":paused,
+            "sources":sources, "pendingRows":pending, "batches":batches
+        });
+    }
     if R::VERSION == Version::RestoredCsv
         && let Some(tail) = facts.history.last().and_then(|s| s.view().imports)
     {

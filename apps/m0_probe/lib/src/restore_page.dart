@@ -293,13 +293,24 @@ class _RestorePageState extends State<RestorePage> with WidgetsBindingObserver {
                   style: Theme.of(context).textTheme.headlineSmall,
                 ),
                 ...restoredFacts(report),
+                if (report['csvHistory'] case final Map csv) ...[
+                  Text(
+                    'CSV 历史 · 归档 ${csv['segments']} 段 · 来源 ${csv['sources']} 条',
+                  ),
+                  Text(
+                    '任务 ${csv['tasks']} 项 · 暂停 ${csv['pausedTasks']} 项 · 待处理 ${csv['pendingRows']} 行',
+                  ),
+                  Text('批次回执 ${csv['batches']} 条'),
+                ],
                 if (showingCandidate) const Text('新发送队列为空。原活动账簿仍保留。'),
+                if (showingCandidate && report['canSelect'] == false)
+                  const Text('此候选账簿仅可核对。'),
               ],
               if (!widget.protectionAvailable &&
                   (report != null || candidate != null))
                 const Text('设备认证不可用，受保护的候选账簿暂不可用。'),
               if (candidate?.ready == true && _session == null) ...[
-                if (showingCandidate)
+                if (showingCandidate && report?['canSelect'] == true)
                   FilledButton(
                     onPressed: _busy ? null : _switchCandidate,
                     child: const Text('核对并切换活动账簿'),
