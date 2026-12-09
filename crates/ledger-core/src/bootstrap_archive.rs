@@ -208,7 +208,7 @@ pub(super) fn restore_input(parent: &Path) -> Result<Vec<u8>> {
     )
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 pub(super) fn selected_upgrade_backup(
     directory: &Path,
     stage: &str,

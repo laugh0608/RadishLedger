@@ -43,7 +43,7 @@ pub enum Operation {
         stage: String,
         archive_bytes: usize,
     },
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     UpgradeCsvStorage {
         input_directory: Option<PathBuf>,
         stage: String,
@@ -134,7 +134,7 @@ pub(super) fn inspect(
         };
         report["candidate"] = json!(candidate);
         report["selection"] = json!(selection);
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(target_os = "ios"))]
         {
             let (version, target) = materialized::selected_csv_storage(&store)?;
             report["schemaVersion"] = json!(version);
@@ -196,7 +196,7 @@ pub(super) fn run(
         };
         return Ok(report(json!({"ready":true,"digest":digest})));
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     if let Operation::UpgradeCsvStorage {
         input_directory,
         stage,
@@ -308,8 +308,12 @@ pub(super) fn run(
                     book_report(&mut content, book, Some(true));
                     content
                 }
+                #[cfg(not(target_os = "ios"))]
+                Operation::UpgradeCsvStorage { .. } => {
+                    unreachable!("selected CSV upgrade was already handled")
+                }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                Operation::UpgradeCsvStorage { .. } | Operation::CsvImport { .. } => {
+                Operation::CsvImport { .. } => {
                     unreachable!("selected CSV operation was already handled")
                 }
                 Operation::PrepareArchive { .. } | Operation::PreviewCsv { .. } => {

@@ -16,10 +16,10 @@ use materialized_roundtrip::check_segment_indexes;
 use materialized_roundtrip::read_segments;
 pub(crate) use materialized_roundtrip::{inspect_restored_ready, prepare_restored, write_restored};
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 #[path = "selected_csv_upgrade.rs"]
 mod selected_csv_upgrade;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 pub(crate) use selected_csv_upgrade::upgrade;
 
 pub(crate) const SELECTED_CSV_VERSION: i64 = 1008;
@@ -125,7 +125,7 @@ pub(crate) fn selected_csv_target(connection: &Connection) -> Result<String> {
     Ok(id)
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn selected_csv_storage(store: &Store) -> Result<(i64, Option<String>)> {
     let layout = version(&store.connection)?;
     let target = if layout == SELECTED_CSV_VERSION {
@@ -165,7 +165,7 @@ fn recorded_target(connection: &Connection) -> Result<String> {
 fn binding(store: &Store, ticket: &Ticket, device: &str) -> Result<()> {
     let version = version(&store.connection)?;
     let matches_ticket = match ticket.version {
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(target_os = "ios"))]
         Version::Legacy | Version::Restored if version == SELECTED_CSV_VERSION => true,
         Version::Legacy => matches!(version, LEGACY_VERSION | CAPTURE_VERSION),
         kind => version == segmented_layout(kind)?,

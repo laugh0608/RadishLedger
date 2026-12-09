@@ -430,11 +430,11 @@ Android 内部已选账簿的写入和再次归档核对当前选择、候选和
 
 ### 4.1.6 已选恢复账簿受控升级
 
-宿主动作 `selectedLedger.upgradeCsvStorage` 需要已确认的候选与选择身份、候选保护材料，以及重新选择的 `0.2` 备份和独立归档口令。沿用已有受限暂存目录和秘密输入通道。选择锁覆盖登记代次核对、候选解锁和升级。核心先核对最近保存回执并认证备份，再在当前库的 IMMEDIATE 写事务中核对建表定义、当前完整修订图、每段历史、来源与保留身份索引、本地观察序号及 outbox 正文。按备份声明的月份重建统计，规范化载荷必须相同。仅修改分类也会使旧备份失效。[宿主入口](../crates/ledger-core/src/bootstrap_selected_ledger.rs) · [事务实现](../crates/ledger-core/src/selected_csv_upgrade.rs)
+宿主与 Android 内部版的 `selectedLedger.upgradeCsvStorage` 使用已确认的候选与选择身份、候选保护材料，以及重新选择的 `0.2` 备份和独立归档口令。Android 通过现有设备认证取得同一候选的保护材料，通过系统文件选择器读取限长密文副本。选择锁覆盖登记代次核对、候选解锁和升级。核心先核对最近保存回执并认证备份，再在当前库的 IMMEDIATE 写事务中核对建表定义、当前完整修订图、每段历史、来源与保留身份索引、本地观察序号及 outbox 正文。按备份声明的月份重建统计，规范化载荷必须相同。仅修改分类也会使旧备份失效。[共享入口](../crates/ledger-core/src/bootstrap_selected_ledger.rs) · [事务实现](../crates/ledger-core/src/selected_csv_upgrade.rs)
 
 1003 与 1005 均在原 SQLCipher 库和原钥下升级。已有来源表继续用于查重，原 Ticket 决定继承历史的编码。新增空任务表、随机导入目标和 `user_version=1008` 同事务提交。原选择、候选钥封装和保存回执继续沿用。提交答复丢失后，凭候选保护材料调用 `openSelectedRestore` 即可核对 `schemaVersion` 和 `csvTargetId`。重复升级仍须所给备份与当前事实匹配，返回已登记的导入目标。
 
-升到 1008 后可继续记账。没有本段任务时导出 `0.2`。首个任务登记后的捕获见下节。移动端沿用现有布局。[宿主升级验收](validation/portability-cases.md#520-已选恢复账簿受控升级)
+升到 1008 后可继续记账。没有本段任务时导出 `0.2`。Android 升级后重新解锁核对，CSV 入口处于只读预览。任务登记后的捕获在宿主接通，见下节。[宿主升级验收](validation/portability-cases.md#520-已选恢复账簿受控升级) · [Android 模拟器验收](validation/portability-cases.md#524-android-已选恢复账簿受控升级)
 
 ### 4.1.7 已选账簿登记与再次归档
 

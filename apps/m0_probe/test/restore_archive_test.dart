@@ -42,7 +42,12 @@ Future<void> _until(WidgetTester tester, bool Function() done) async {
       () => Future<void>.delayed(const Duration(milliseconds: 20)),
     );
   }
-  fail('恢复预期状态未出现');
+  final labels = tester
+      .widgetList<Text>(find.byType(Text))
+      .map((text) => text.data)
+      .whereType<String>()
+      .join(' | ');
+  fail('恢复预期状态未出现。页面文字 $labels');
 }
 
 void main() {
@@ -127,7 +132,7 @@ void main() {
     );
   });
 
-  testWidgets('设备认证取消后续作同一候选，页面重建后重新解锁', (tester) async {
+  testWidgets('设备认证取消后续作同一候选，核对备份后可升级并重开', (tester) async {
     final root = Directory.systemTemp.createTempSync('rl_restore_candidate_');
     addTearDown(() => root.deleteSync(recursive: true));
     final cache = Directory('${root.path}/cache')..createSync();
@@ -137,10 +142,12 @@ void main() {
     final input = Directory('${cache.path}/$stage');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(archivePicker, (_) async => true);
+    var choose = true;
+    var pickedCipher = cipher;
+    messenger.setMockMethodCallHandler(archivePicker, (_) async => choose);
     messenger.setMockMethodCallHandler(archiveInput, (_) async {
       input.createSync();
-      File('${input.path}/source.rla').writeAsBytesSync(cipher);
+      File('${input.path}/source.rla').writeAsBytesSync(pickedCipher);
       return {'directory': cache.path, 'stage': stage};
     });
     String? owner;
@@ -149,6 +156,7 @@ void main() {
     var attempts = 0;
     var reads = 0;
     var cancellations = 0;
+    var cancelNextRead = false;
     Completer<void>? delayRead;
     messenger.setMockMethodCallHandler(SystemProtection.channel, (call) async {
       if (call.method == 'capabilities') return {'supported': supported};
@@ -166,6 +174,10 @@ void main() {
       }
       expect(call.method, 'read');
       reads++;
+      if (cancelNextRead) {
+        cancelNextRead = false;
+        throw PlatformException(code: 'user_cancelled');
+      }
       final secret = key;
       if (secret == null) {
         throw PlatformException(
@@ -328,6 +340,7 @@ void main() {
 
     const download = MethodChannel('radishledger/internal/archive');
     final calls = <String>[];
+    Uint8List? upgradeBackup;
     messenger.setMockMethodCallHandler(download, (call) async {
       calls.add(call.method);
       if (call.method == 'prepare') {
@@ -335,6 +348,7 @@ void main() {
         final stage = '${root.path}/${call.arguments['stage']}';
         final cipher = File('$stage/sealed').readAsBytesSync();
         expect(cipher.sublist(10, 12), [0, 2]);
+        upgradeBackup = cipher;
         File('$stage/readback').writeAsBytesSync(cipher);
       }
       if (call.method == 'publish') return '合成再次归档.rla';
@@ -353,5 +367,66 @@ void main() {
     );
     expect(reads, beforeSave + 3);
     expect(calls, ['prepare', 'publish']);
+
+    await _tap(tester, '返回账簿');
+    choose = false;
+    await _tap(tester, '选择升级前备份');
+    await _until(
+      tester,
+      () => find.byType(LinearProgressIndicator).evaluate().isEmpty,
+    );
+    expect(find.text('核对备份并升级'), findsNothing);
+    expect(input.existsSync(), false);
+    choose = true;
+    Future<void> upgrade(String archivePassword) async {
+      await _tap(tester, '选择升级前备份');
+      final field = find.widgetWithText(TextField, '升级备份口令');
+      await _until(
+        tester,
+        () =>
+            field.evaluate().isNotEmpty &&
+            tester.widget<TextField>(field).enabled == true,
+      );
+      await fill('升级备份口令', archivePassword);
+      final submit = find.widgetWithText(FilledButton, '核对备份并升级');
+      await _until(
+        tester,
+        () => tester.widget<FilledButton>(submit).onPressed != null,
+      );
+      await Scrollable.ensureVisible(tester.element(submit), alignment: 0.5);
+      await tester.pump();
+      await tester.tap(submit.hitTestable());
+      await tester.pump();
+    }
+
+    cancelNextRead = true;
+    await upgrade(password);
+    await _until(
+      tester,
+      () => find.textContaining('已停止设备认证').evaluate().isNotEmpty,
+    );
+    expect(input.existsSync(), false);
+    expect(find.text('CSV 存储已升级。'), findsNothing);
+
+    await upgrade(password);
+    await _until(
+      tester,
+      () => find.textContaining('备份与当前账簿不匹配').evaluate().isNotEmpty,
+    );
+    expect(input.existsSync(), false);
+    expect(find.text('CSV 存储已升级。'), findsNothing);
+
+    pickedCipher = upgradeBackup!;
+    await upgrade('public synthetic second generation');
+    await _until(
+      tester,
+      () => find.text('CSV 存储已升级。请重新解锁核对。').evaluate().isNotEmpty,
+    );
+    expect(input.existsSync(), false);
+    await _tap(tester, '解锁活动账簿');
+    await _until(tester, () => find.text('CSV 存储已升级。').evaluate().isNotEmpty);
+    expect(find.text('选择升级前备份'), findsNothing);
+    expect(find.text('净资产 ¥12.34'), findsWidgets);
+    expect(find.text('本机待发送意图 1'), findsOneWidget);
   });
 }

@@ -17,7 +17,7 @@ pub(crate) enum Captured {
 }
 
 impl Captured {
-    #[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]
+    #[cfg(any(test, not(target_os = "ios")))]
     pub(crate) fn into_writes(self) -> Result<RestoredContents> {
         match self {
             Self::Writes(data) => Ok(data),

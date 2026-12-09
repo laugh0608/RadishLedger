@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'archive_download.dart';
 import 'archive_form.dart';
 import 'bootstrap.dart';
+import 'bootstrap_selection.dart';
 import 'csv_preview_page.dart';
 import 'internal_ledger.dart';
 import 'local_book.dart';
@@ -38,12 +39,16 @@ class _SwitchPreview {
 class _RestoreSwitchPageState extends State<RestoreSwitchPage>
     with WidgetsBindingObserver {
   final _credential = TextEditingController();
+  final _upgradePassword = TextEditingController();
   InternalLedgerLocation? _location;
   LedgerUnlock _unlock = LedgerUnlock.password;
   _SwitchPreview? _preview;
   Map<String, dynamic>? _opened;
   LocalBook? _book;
+  int? _schemaVersion;
   bool _archiveReview = false;
+  bool _choosingUpgradeBackup = false;
+  bool _upgradeBackupPicked = false;
   bool _busy = false;
   bool _prompt = false;
   int _epoch = 0;
@@ -62,6 +67,7 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed ||
         state == AppLifecycleState.detached ||
+        _choosingUpgradeBackup ||
         (_prompt && state == AppLifecycleState.inactive)) {
       return;
     }
@@ -75,6 +81,8 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
     _preview?.clear();
     _credential.clear();
     _credential.dispose();
+    _upgradePassword.clear();
+    _upgradePassword.dispose();
     super.dispose();
   }
 
@@ -96,7 +104,14 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
   void _lockBook() {
     _opened = null;
     _book = null;
+    _schemaVersion = null;
     _archiveReview = false;
+    _clearUpgradeInput();
+  }
+
+  void _clearUpgradeInput() {
+    _upgradePassword.clear();
+    _upgradeBackupPicked = false;
   }
 
   Future<void> _cancelPrompt() async {
@@ -127,6 +142,15 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
       '账务已有变化，请重新解锁核对。',
     BootstrapFailure(code: 'archive_publish_uncertain') =>
       '归档保存结果待核对，请查看 Download/RadishLedger。',
+    BootstrapFailure(code: 'csv_upgrade_backup') =>
+      '备份与当前账簿不匹配。请重新保存独立加密归档，再选择新备份。',
+    BootstrapFailure(code: 'archive_unlock_failed') => '归档口令不正确或备份已损坏。',
+    BootstrapFailure(code: 'invalid_archive_password') =>
+      '归档口令需为 1–80 个 UTF-8 字节。',
+    BootstrapFailure(
+      code: 'csv_upgrade_uncertain' || 'csv_upgrade_committed',
+    ) =>
+      '请重新解锁活动账簿，核对 CSV 存储是否已升级。',
     BootstrapFailure(
       code: 'authentication_failed' || 'invalid_recovery' || 'invalid_password',
     ) =>
@@ -321,16 +345,104 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
       if (!selection.matches(report) || queued is! int || queued < 0) {
         throw const BootstrapFailure('invalid_response');
       }
+      final schema = report['schemaVersion'];
+      if ((schema != null && schema is! int) ||
+          (schema == 1008 &&
+              !BootstrapSelection.validIdentity(report['csvTargetId']))) {
+        throw const BootstrapFailure('invalid_response');
+      }
       final book = report['bookUnavailable'] == 'local_reference_limit'
           ? null
           : LocalBook.fromReport(report);
       _opened = RestoreArchive.verifiedReport(report);
       _book = book;
+      _schemaVersion = schema as int?;
       if (report['lastSaveCommitted'] case final bool committed) {
         _message = committed ? '最近核对的保存已提交。' : '最近核对的保存未提交，请先核对流水。';
       }
     } finally {
       secret.fillRange(0, secret.length, 0);
+    }
+  });
+
+  Future<void> _chooseUpgradeBackup() => _run((epoch) async {
+    _clearUpgradeInput();
+    _choosingUpgradeBackup = true;
+    try {
+      final picked = await archivePicker.invokeMethod<bool>('choose');
+      _requireCurrent(epoch);
+      _upgradeBackupPicked = picked == true;
+    } finally {
+      _choosingUpgradeBackup = false;
+    }
+  });
+
+  Future<void> _upgradeSelected() => _run((epoch) async {
+    final selection = _location!.selection!;
+    final password = Uint8List.fromList(utf8.encode(_upgradePassword.text));
+    _upgradePassword.clear();
+    FocusManager.instance.primaryFocus?.unfocus();
+    RestoreArchive? copy;
+    Uint8List? protection;
+    var submitted = false;
+    try {
+      if (password.isEmpty || password.length > 80) {
+        throw const BootstrapFailure('invalid_archive_password');
+      }
+      _upgradeBackupPicked = false;
+      copy = await RestoreArchive.copySelection(_ledger);
+      _requireCurrent(epoch);
+      protection = await _authenticate(selection, epoch);
+      _requireCurrent(epoch);
+      final input = Uint8List(protection.length + password.length)
+        ..setAll(0, protection)
+        ..setAll(protection.length, password);
+      submitted = true;
+      final report = await _core(
+        selection.action({
+          'kind': 'upgradeCsvStorage',
+          'input_directory': copy.directory,
+          'stage': copy.stage,
+          'archive_bytes': password.length,
+        }),
+        input,
+      );
+      _requireCurrent(epoch);
+      if (!selection.matches(report) ||
+          report['schemaVersion'] != 1008 ||
+          !BootstrapSelection.validIdentity(report['csvTargetId'])) {
+        throw const BootstrapFailure('invalid_response');
+      }
+      _lockBook();
+      _message = 'CSV 存储已升级。请重新解锁核对。';
+    } catch (error) {
+      if (mounted && epoch == _epoch) {
+        final code = error is BootstrapFailure ? error.code : null;
+        if (submitted &&
+            (code == null ||
+                const {
+                  'csv_upgrade_uncertain',
+                  'csv_upgrade_committed',
+                  'internal_error',
+                  'invalid_output',
+                  'invalid_response',
+                }.contains(code))) {
+          _lockBook();
+          _message = _explain(const BootstrapFailure('csv_upgrade_uncertain'));
+        } else {
+          _message = _explain(error);
+        }
+      }
+    } finally {
+      password.fillRange(0, password.length, 0);
+      protection?.fillRange(0, protection.length, 0);
+      try {
+        await copy?.discard();
+      } catch (_) {
+        if (mounted && epoch == _epoch) {
+          _message = '${_message ?? ''} 本次备份副本清理未完成。'.trim();
+        }
+      }
     }
   });
 
@@ -505,6 +617,36 @@ class _RestoreSwitchPageState extends State<RestoreSwitchPage>
                     const Text('新发送队列为空。')
                   else
                     Text('本机待发送意图 ${opened['activeQueueCount']}'),
+                ],
+                if (_schemaVersion == 1008)
+                  const Text('CSV 存储已升级。')
+                else if (_schemaVersion == 1003 || _schemaVersion == 1005) ...[
+                  const Text('升级前请保存独立加密归档。升级会保留当前账务及历史。'),
+                  OutlinedButton(
+                    onPressed: _busy ? null : _chooseUpgradeBackup,
+                    child: Text(_upgradeBackupPicked ? '重新选择备份' : '选择升级前备份'),
+                  ),
+                  if (_upgradeBackupPicked) ...[
+                    TextField(
+                      controller: _upgradePassword,
+                      enabled: !_busy,
+                      obscureText: true,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      enableIMEPersonalizedLearning: false,
+                      decoration: const InputDecoration(labelText: '升级备份口令'),
+                    ),
+                    FilledButton(
+                      onPressed: _busy ? null : _upgradeSelected,
+                      child: const Text('核对备份并升级'),
+                    ),
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => setState(_clearUpgradeInput),
+                      child: const Text('取消升级'),
+                    ),
+                  ],
                 ],
                 if (book != null)
                   LocalBookPanel(
