@@ -175,7 +175,9 @@ Unix 父测试实际调度 11 个准备点和 7 个放弃 / 清理点的子进�
 
 `cargo test --locked --offline -p radishledger-core selected_csv_upgrade` 覆盖已选库的来源校验、取消、事务强停、重开及再次归档。实际旧版兼容须另将 `M0_PREVIOUS_SELECTED_WORKER` 指向升级前构建并独立保存的宿主 worker，再运行 `cargo test --locked --offline -p radishledger-core --test bootstrap_process selected_csv_upgrade_previous_worker_refuses_new_layout -- --ignored`。用例会让旧程序先写入旧布局，再尝试读写新布局。目标为合成临时目录。[已选库升级验收](../docs/validation/portability-cases.md#520-已选恢复账簿受控升级)
 
-`cargo test --locked --offline -p radishledger-core selected_csv_regist` 运行一项核心测试和一项跨进程测试，覆盖已选账簿任务登记、重试、预算回滚，以及首批发布前的归档回读与独立恢复。测试使用临时 SQLCipher 库和宿主 worker。[登记与独立恢复验收](../docs/validation/portability-cases.md#521-已选账簿登记与首次发布前恢复)
+`cargo test --locked --offline -p radishledger-core selected_csv` 覆盖已选库升级、登记和预算回滚、首批提交前后强杀、原回执重放、暂停续跑及发布前后的独立归档恢复。测试使用临时 SQLCipher 库和宿主 worker，旧 worker 对照按上文条件单独运行。[宿主首批验收](../docs/validation/portability-cases.md#522-已选账簿首批发布与回执恢复) · [宿主续跑验收](../docs/validation/portability-cases.md#523-已选账簿暂停续跑与多批回执恢复)
+
+`cargo test --locked --offline -p radishledger-core restored_csv` 复验 `0.3` 的 1006 暂存、1007 候选、提交边界中断及移除输入档后的同候选重开。Flutter 的 `test/restore_archive_test.dart` 经薄桥接与平台替身核对只读候选和已选账簿的任务入口。Android 正常 release 另有真实 Downloads 回读、系统认证和独立模拟器恢复证据。[已选账簿移动验收](../docs/validation/portability-cases.md#526-android-已选账簿-csv-持久登记与独立恢复)
 
 ### M0-E 新建归档文件
 

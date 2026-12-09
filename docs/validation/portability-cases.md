@@ -507,7 +507,7 @@ API 35 arm64 / 16 KiB 一次性模拟器安装仓库隔离测试签名的内部 
 | 核对源文件指纹后，移除本批测试归档，强停 App | 新进程的活动槽仍为空。用系统 PIN 打开同一 1007 候选，核对 ¥88.00、三段历史、2 条来源、1 项暂停、1 行待处理与 3 条回执 |
 | 核对候选的操作范围 | 显示只读说明及空活动发送队列，页面无活动切换按钮。宿主入口回归直接验证核心拒绝该候选的活动切换 |
 
-设备上核对的是正常 App 与受保护库重开时由核心返回的汇总。来源绑定、待处理身份与各段原回执的逐项比较由宿主 SQLCipher 用例覆盖。Android 写出 `0.3`、真机保护、实际 I/O 故障和掉电另验。[跨进程用例](../../crates/ledger-core/tests/bootstrap/restored_csv.rs) · [移动入口](../development/mobile-core-prototype.md#814-android-csv-分段归档恢复核对)
+设备上核对的是正常 App 与受保护库重开时由核心返回的汇总。来源绑定、待处理身份与各段原回执的逐项比较由宿主 SQLCipher 用例覆盖。Android 写出 `0.3` 的证据见下节。真机保护、实际 I/O 故障和掉电另验。[跨进程用例](../../crates/ledger-core/tests/bootstrap/restored_csv.rs) · [移动入口](../development/mobile-core-prototype.md#814-android-csv-分段归档恢复核对)
 
 ### 5.26 Android 已选账簿 CSV 持久登记与独立恢复
 
