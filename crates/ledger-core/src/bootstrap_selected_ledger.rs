@@ -238,22 +238,12 @@ pub(super) fn run(
             registration.with_store(
                 directory,
                 operation.credential(input)?,
-                matches!(
-                    operation,
-                    csv::import::Operation::Register { .. }
-                        | csv::import::Operation::Publish { .. }
-                ),
+                operation.writable(),
                 |mut store| {
                     if store.schema_version()? != materialized::SELECTED_CSV_VERSION {
                         return Err(crate::CoreError::new(
                             "unsupported_schema",
                             "请先凭已核对的备份升级所选账簿",
-                        ));
-                    }
-                    if matches!(operation, csv::import::Operation::Pause { .. }) {
-                        return Err(crate::CoreError::new(
-                            "unsupported_csv_operation",
-                            "当前已选账簿暂不支持暂停或继续导入任务",
                         ));
                     }
                     let mut content = operation.run(
