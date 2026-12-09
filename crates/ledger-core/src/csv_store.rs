@@ -29,6 +29,10 @@ fn target(connection: &Connection) -> Result<String> {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(db_error)?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if version == snapshot_store::materialized::SELECTED_CSV_VERSION {
+        return snapshot_store::materialized::selected_csv_target(connection);
+    }
     if !matches!(version, 2 | 3) {
         return Err(CoreError::new(
             "unsupported_schema",
@@ -54,12 +58,51 @@ pub(super) fn check_target(connection: &Connection, expected: &str) -> Result<()
     Ok(())
 }
 
+pub(super) const SOURCE_SCHEMA: &str = "
+    CREATE TABLE csv_sources (namespace TEXT NOT NULL, source_id TEXT NOT NULL, payload TEXT NOT NULL,
+        event_id TEXT NOT NULL, revision_id TEXT NOT NULL REFERENCES revisions(id), PRIMARY KEY(namespace,source_id));";
+
 fn source(
     connection: &Connection,
     namespace: &str,
     id: &str,
 ) -> Result<Option<(String, String, String)>> {
     connection.query_row("SELECT payload,event_id,revision_id FROM csv_sources WHERE namespace=?1 AND source_id=?2", params![namespace, id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(db_error)
+}
+
+pub(super) fn inspect_preview_sources(
+    connection: &Connection,
+    preview: &mut Preview,
+    namespace: &str,
+) -> Result<()> {
+    let sequence: i64 = connection
+        .query_row("SELECT sequence FROM metadata WHERE id=1", [], |r| r.get(0))
+        .map_err(db_error)?;
+    if sequence != preview.observed_sequence {
+        return Err(CoreError::new(
+            "stale_observation",
+            "预览期间账库已变化，请重新预览",
+        ));
+    }
+    for row in &mut preview.rows {
+        if let (Some(source_id), Some(candidate)) = (&row.source_id, &row.candidate)
+            && let Some((payload, event_id, revision_id)) =
+                source(connection, namespace, source_id)?
+        {
+            if payload == encode(&candidate.fact())? {
+                row.source_match = SourceMatch::PreviouslyImported {
+                    event_id,
+                    revision_id,
+                };
+            } else {
+                row.errors.push(CoreError::new(
+                    "csv_source_conflict",
+                    "来源身份已有不同内容，不能覆盖",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_source(
@@ -141,15 +184,7 @@ pub(super) fn read_task(connection: &Connection, id: &str) -> Result<Task> {
     })
 }
 
-impl Store {
-    /// 仅新建 v2 隔离实验库；不升级 / 替换既有 v1，失败保留已创建文件供核对。
-    pub fn create_csv_experiment(path: &Path, key: &DbKey) -> Result<Self> {
-        let mut store = Self::create(path, key)?;
-        let tx = store
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        tx.execute_batch("CREATE TABLE csv_context (id INTEGER PRIMARY KEY CHECK(id=1), target_id TEXT NOT NULL UNIQUE);
+pub(super) const TASK_SCHEMA: &str = "CREATE TABLE csv_context (id INTEGER PRIMARY KEY CHECK(id=1), target_id TEXT NOT NULL UNIQUE);
             CREATE TABLE csv_tasks (id TEXT PRIMARY KEY, target_id TEXT NOT NULL, profile TEXT NOT NULL,
                 input BLOB NOT NULL, input_fingerprint TEXT NOT NULL, mapping_fingerprint TEXT NOT NULL,
                 request TEXT NOT NULL, namespace TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('ready','cancelled','complete')),
@@ -158,16 +193,37 @@ impl Store {
             CREATE TABLE csv_rows (task_id TEXT NOT NULL REFERENCES csv_tasks(id), record INTEGER NOT NULL,
                 row_id TEXT NOT NULL UNIQUE, source_id TEXT, intent TEXT, outcome TEXT NOT NULL CHECK(outcome IN ('pending','imported','skipped')),
                 PRIMARY KEY(task_id,record));
-            CREATE TABLE csv_sources (namespace TEXT NOT NULL, source_id TEXT NOT NULL, payload TEXT NOT NULL,
-                event_id TEXT NOT NULL, revision_id TEXT NOT NULL REFERENCES revisions(id), PRIMARY KEY(namespace,source_id));
             CREATE TABLE csv_batches (task_id TEXT NOT NULL REFERENCES csv_tasks(id), first_record INTEGER NOT NULL,
-                last_record INTEGER NOT NULL, imported INTEGER NOT NULL, skipped INTEGER NOT NULL, PRIMARY KEY(task_id,first_record));
-            PRAGMA user_version=2;").map_err(db_error)?;
-        tx.execute(
-            "INSERT INTO csv_context VALUES(1,?1)",
-            [crate::random_id()?],
-        )
+                last_record INTEGER NOT NULL, imported INTEGER NOT NULL, skipped INTEGER NOT NULL, PRIMARY KEY(task_id,first_record));";
+
+pub(super) fn install_csv_tasks(tx: &Transaction<'_>) -> Result<String> {
+    tx.execute_batch(TASK_SCHEMA).map_err(db_error)?;
+    let id = crate::random_id()?;
+    tx.execute("INSERT INTO csv_context VALUES(1,?1)", [&id])
         .map_err(db_error)?;
+    Ok(id)
+}
+
+fn install_csv_schema(tx: &Transaction<'_>) -> Result<String> {
+    let id = install_csv_tasks(tx)?;
+    tx.execute_batch(SOURCE_SCHEMA).map_err(db_error)?;
+    tx.pragma_update(None, "user_version", 2)
+        .map_err(db_error)?;
+    Ok(id)
+}
+
+#[path = "csv_upgrade.rs"]
+mod upgrade;
+
+impl Store {
+    /// 仅新建 v2 隔离实验库；不升级 / 替换既有 v1，失败保留已创建文件供核对。
+    pub fn create_csv_experiment(path: &Path, key: &DbKey) -> Result<Self> {
+        let mut store = Self::create(path, key)?;
+        let tx = store
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        install_csv_schema(&tx)?;
         tx.commit().map_err(db_error)?;
         Ok(store)
     }
@@ -179,32 +235,7 @@ impl Store {
     ) -> Result<(String, Vec<String>)> {
         let tx = self.connection.unchecked_transaction().map_err(db_error)?;
         let id = target(&tx)?;
-        let sequence: i64 = tx
-            .query_row("SELECT sequence FROM metadata WHERE id=1", [], |r| r.get(0))
-            .map_err(db_error)?;
-        if sequence != preview.observed_sequence {
-            return Err(CoreError::new(
-                "stale_observation",
-                "预览期间账库已变化，请重新预览",
-            ));
-        }
-        for row in &mut preview.rows {
-            if let (Some(source_id), Some(candidate)) = (&row.source_id, &row.candidate)
-                && let Some((payload, event_id, revision_id)) = source(&tx, namespace, source_id)?
-            {
-                if payload == encode(&candidate.fact())? {
-                    row.source_match = SourceMatch::PreviouslyImported {
-                        event_id,
-                        revision_id,
-                    };
-                } else {
-                    row.errors.push(CoreError::new(
-                        "csv_source_conflict",
-                        "来源身份已有不同内容，不能覆盖",
-                    ));
-                }
-            }
-        }
+        inspect_preview_sources(&tx, preview, namespace)?;
         // 同文件即报告已有任务，映射改变也不隐藏历史导入范围。
         let history = tx
             .prepare("SELECT id FROM csv_tasks WHERE input_fingerprint=?1 ORDER BY id")
@@ -225,6 +256,18 @@ impl Store {
         decisions: &[Decision],
         batch_size: usize,
         cancelled: &AtomicBool,
+    ) -> Result<Task> {
+        self.save_csv_task_checked(id, plan, decisions, batch_size, cancelled, |_| Ok(()))
+    }
+
+    pub(crate) fn save_csv_task_checked(
+        &mut self,
+        id: &str,
+        plan: &Prepared,
+        decisions: &[Decision],
+        batch_size: usize,
+        cancelled: &AtomicBool,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<Task> {
         valid_id(id)?;
         check_cancelled(cancelled)?;
@@ -346,6 +389,7 @@ impl Store {
         }
         check_cancelled(cancelled)?;
         let task = read_task(&tx, id)?;
+        check(&tx)?;
         tx.commit().map_err(db_error)?;
         Ok(task)
     }
@@ -356,6 +400,69 @@ impl Store {
         let task = read_task(&tx, id)?;
         tx.commit().map_err(db_error)?;
         Ok(task)
+    }
+
+    pub(crate) fn csv_tasks_page(
+        &self,
+        target_id: &str,
+        after: Option<&str>,
+    ) -> Result<(Vec<Task>, bool)> {
+        if let Some(id) = after {
+            valid_id(id)?;
+        }
+        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
+        check_target(&tx, target_id)?;
+        let mut ids = tx
+            .prepare("SELECT id FROM csv_tasks WHERE id > ?1 ORDER BY id LIMIT 21")
+            .map_err(db_error)?
+            .query_map([after.unwrap_or("")], |r| r.get::<_, String>(0))
+            .map_err(db_error)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_error)?;
+        let more = ids.len() > 20;
+        ids.truncate(20);
+        let tasks = ids
+            .iter()
+            .map(|id| read_task(&tx, id))
+            .collect::<Result<_>>()?;
+        tx.commit().map_err(db_error)?;
+        Ok((tasks, more))
+    }
+
+    pub(crate) fn csv_data_version(connection: &Connection) -> Result<i64> {
+        connection
+            .pragma_query_value(None, "data_version", |r| r.get(0))
+            .map_err(db_error)
+    }
+
+    pub(crate) fn csv_observation(&self) -> Result<i64> {
+        Self::csv_data_version(&self.connection)
+    }
+
+    pub(crate) fn check_csv_archive(
+        tx: &Transaction<'_>,
+        limits: crate::archive_container::Limits,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if tx
+            .pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))
+            .map_err(db_error)?
+            == snapshot_store::materialized::SELECTED_CSV_VERSION
+        {
+            return snapshot_store::materialized::check_csv_archive(tx, limits, cancel);
+        }
+        let snapshot = Self::snapshot_in_transaction(
+            tx,
+            crate::logical_snapshot::Limits {
+                rows: crate::logical_snapshot::MAX_ROWS,
+                bytes: crate::logical_snapshot::MAX_BYTES,
+            },
+            &[],
+            cancel,
+            |_| Ok(()),
+        )?;
+        crate::archive_container::checked_snapshot_payload(&snapshot, limits, cancel)?;
+        Ok(())
     }
 
     /// 列出任务是恢复入口，不自动继续任何任务。
@@ -407,6 +514,16 @@ impl Store {
 
     /// cancel=true 停止后续批次；false 为显式恢复。已完成事实不撤回。
     pub fn set_csv_cancelled(&mut self, target_id: &str, id: &str, cancel: bool) -> Result<Task> {
+        self.set_csv_cancelled_checked(target_id, id, cancel, |_| Ok(()))
+    }
+
+    pub(crate) fn set_csv_cancelled_checked(
+        &mut self,
+        target_id: &str,
+        id: &str,
+        cancel: bool,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Task> {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -421,6 +538,7 @@ impl Store {
             .map_err(db_error)?;
         }
         let task = read_task(&tx, id)?;
+        check(&tx)?;
         tx.commit().map_err(db_error)?;
         Ok(task)
     }
@@ -432,16 +550,54 @@ impl Store {
         first_record: usize,
         cancelled: &AtomicBool,
     ) -> Result<Batch> {
-        self.publish_csv_observed(target_id, id, first_record, cancelled, |_| Ok(()))
+        self.publish_csv_checked(
+            target_id,
+            id,
+            first_record,
+            cancelled,
+            |_| Ok(()),
+            |_| Ok(()),
+        )
     }
 
+    pub(crate) fn publish_archivable_csv_batch(
+        &mut self,
+        target: &str,
+        task: &str,
+        first: usize,
+        limits: crate::archive_container::Limits,
+        cancel: &AtomicBool,
+    ) -> Result<Batch> {
+        self.publish_csv_checked(
+            target,
+            task,
+            first,
+            cancel,
+            |_| Ok(()),
+            |tx| Self::check_csv_archive(tx, limits, cancel),
+        )
+    }
+
+    #[cfg(test)]
     pub(super) fn publish_csv_observed(
         &mut self,
         target_id: &str,
         id: &str,
         first_record: usize,
         cancelled: &AtomicBool,
+        observe: impl FnMut(ImportPoint) -> Result<()>,
+    ) -> Result<Batch> {
+        self.publish_csv_checked(target_id, id, first_record, cancelled, observe, |_| Ok(()))
+    }
+
+    fn publish_csv_checked(
+        &mut self,
+        target_id: &str,
+        id: &str,
+        first_record: usize,
+        cancelled: &AtomicBool,
         mut observe: impl FnMut(ImportPoint) -> Result<()>,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<Batch> {
         if !(1..=1000).contains(&first_record) {
             return Err(CoreError::new("csv_batch_order", "批次起点超出输入边界"));
@@ -558,6 +714,7 @@ impl Store {
             ],
         )
         .map_err(db_error)?;
+        check(&tx)?;
         observe(ImportPoint::BeforeCommit)?;
         check_cancelled(cancelled)?;
         tx.commit().map_err(db_error)?;

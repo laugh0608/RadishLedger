@@ -50,6 +50,7 @@ class M0Protection(private val activity: Activity, private val channel: MethodCh
     private class Operation(val result: MethodChannel.Result, val run: String, val generation: String,
                             val method: String, val secret: ByteArray, val epoch: Int) {
         val alias = "radishledger.m0c.$run.$generation"
+        val creating = method == "create" || method == "createRestoreCandidate"
         var created = false
     }
     private fun keys(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -114,16 +115,17 @@ class M0Protection(private val activity: Activity, private val channel: MethodCh
         }
         if (call.method == "cancel") { cancel(); result.success(null); return }
         if (call.method == "capabilities") { result.success(capabilities()); return }
-        if (call.method == "storage") {
-            try { result.success(storage("m0-c").absolutePath) }
+        if (call.method == "storage" || call.method == "internalLedgerStorage") {
+            val directory = if (call.method == "storage") "m0-c" else "internal-ledger"
+            try { result.success(storage(directory).absolutePath) }
             catch (error: Exception) { val failure = mapped(error); result.error(failure.code, "实验私有目录不可用", mapOf("platformCode" to failure.platformCode)) }
             return
         }
         val run = call.argument<String>("run")
         val generation = call.argument<String>("generation")
         val secret = call.argument<ByteArray>("secret") ?: ByteArray(0)
-        if (call.method !in listOf("create", "read", "delete") || run == null || generation == null || !ids.matches(run) || !ids.matches(generation)
-            || (call.method == "create" && secret.size != 32)) {
+        if (call.method !in listOf("create", "createRestoreCandidate", "read", "delete") || run == null || generation == null || !ids.matches(run) || !ids.matches(generation)
+            || (call.method in listOf("create", "createRestoreCandidate") && secret.size != 32)) {
             secret.fill(0); result.error("invalid_argument", "系统保护参数无效", null); return
         }
         if (busy) { secret.fill(0); result.error("protection_busy", "已有系统保护操作尚未结束", null); return }
@@ -140,17 +142,23 @@ class M0Protection(private val activity: Activity, private val channel: MethodCh
                 if (Build.VERSION.SDK_INT < 30) throw Failure("unsupported")
                 val store = keys()
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                if (op.method == "create") {
+                if (op.creating) {
                     if (capabilities()["supported"] != true) throw Failure("unsupported")
-                    if (store.containsAlias(op.alias) || wrapped(op).exists()) throw Failure("item_exists")
-                    val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-                    generator.init(KeyGenParameterSpec.Builder(op.alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                        .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                        .setRandomizedEncryptionRequired(true).setUserAuthenticationRequired(true)
-                        .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL).build())
-                    val key = generator.generateKey()
-                    op.created = true
+                    val wrapped = wrapped(op)
+                    if (wrapped.exists() || File(wrapped.path + ".bak").exists()) throw Failure("item_exists")
+                    val key = if (store.containsAlias(op.alias)) {
+                        // 候选库封装前，允许同一已登记 alias 续作首次保护。已有密文始终保留。
+                        if (op.method != "createRestoreCandidate") throw Failure("item_exists")
+                        store.getKey(op.alias, null) as? SecretKey ?: throw Failure("item_unavailable")
+                    } else {
+                        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+                        generator.init(KeyGenParameterSpec.Builder(op.alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                            .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                            .setRandomizedEncryptionRequired(true).setUserAuthenticationRequired(true)
+                            .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL).build())
+                        generator.generateKey().also { op.created = true }
+                    }
                     cipher.init(Cipher.ENCRYPT_MODE, key)
                 } else {
                     if (!store.containsAlias(op.alias)) throw Failure("item_missing")
@@ -164,7 +172,6 @@ class M0Protection(private val activity: Activity, private val channel: MethodCh
                     if (iv.size != 12) throw Failure("corrupt_protection")
                     cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
                 }
-                cipher.updateAAD(aad(op))
                 main.post { authenticate(op, cipher) }
             } catch (error: Exception) { finish(op, null, mapped(error)) }
         }
@@ -193,7 +200,9 @@ class M0Protection(private val activity: Activity, private val channel: MethodCh
                             try {
                                 if (op.epoch != epoch) throw Failure("interrupted")
                                 val authenticated = result.cryptoObject?.cipher ?: throw Failure("authentication_denied")
-                                if (op.method == "create") {
+                                // Keystore 的逐次认证先授权 CryptoObject，AAD 也属于该操作。
+                                authenticated.updateAAD(aad(op))
+                                if (op.creating) {
                                     val encrypted = authenticated.doFinal(op.secret)
                                     val bytes = JSONObject().put("format", 1).put("run", op.run).put("generation", op.generation)
                                         .put("iv", Base64.encodeToString(authenticated.iv, Base64.NO_WRAP))

@@ -13,6 +13,7 @@
 | 金额、转账、退款和余额如何计算 | [账务模型](domain-model.md) |
 | 各端使用哪些合成输入和数值预期 | [共同账务样例](validation/accounting-cases.md)、[单一 JSON 材料](validation/accounting-cases.json) |
 | Flutter、Rust、Go 如何分工 | [技术架构](architecture.md) |
+| 全项目有哪些模块、谁依赖谁、各自到了哪一步 | [架构与进度图（离线 HTML）](architecture/architecture-map.html) |
 | 两端最小接入、加密与系统密钥如何验证 | [移动端核心验证矩阵](development/mobile-core-validation.md) |
 | 合成移动核心实验如何调用、构建和复现 | [移动核心实验](development/mobile-core-prototype.md)、[第三方来源](../THIRD_PARTY_NOTICES.md) |
 | 人工恢复、精确清理、诊断和锁屏实验如何执行 | [人工实验管理](development/mobile-core-prototype.md#713-人工实验页的精确失效清理与候选切换)、[非秘密报告](development/mobile-core-prototype.md#714-人工实验的有界非秘密报告)、[iOS 文件观测](development/mobile-core-prototype.md#715-ios-有界锁屏访问观测)、[设备操作单](development/mobile-core-validation.md#64-单批操作单与验收停止线) |
@@ -21,8 +22,8 @@
 | 保护什么、谁持有密钥、如何恢复 | [威胁模型与加密](privacy-threat-model.md) |
 | 如何交付自部署和官方服务 | [自部署与托管](self-hosting.md) |
 | 如何导入、备份、恢复和换服务器 | [数据可迁移性](data-portability.md) |
-| M0-E 如何复核批次、归档保真与安全切换 | [数据可迁移共同案例](validation/portability-cases.md)、[容器宿主实验与独立输入](validation/portability-cases.md#56-e-container-宿主内存封装与有界解封)、[受保护暂存候选](validation/portability-cases.md#57-e-restore-受保护暂存宿主候选)、[待冻结契约](data-portability.md#9-冻结条件与实现顺序) |
-| 通用 CSV 预览与持久批次如何复现与核对 | [实验 profile 与入口](validation/portability-cases.md#51-e-csv-输入预览候选)、[手写合成材料](validation/csv-preview-cases.json)、[持久任务与批次](validation/portability-cases.md#52-e-csv-持久任务与原子发布候选) |
+| M0-E 如何复核批次、归档保真与安全切换 | [数据可迁移共同案例](validation/portability-cases.md)、[容器宿主实验与独立输入](validation/portability-cases.md#56-e-container-宿主内存封装与有界解封)、[Android 活动切换](validation/portability-cases.md#514-android-用户确认与活动条件切换)、[再次归档与空目标恢复](validation/portability-cases.md#515-android-已选账簿写入与再次归档)、[待冻结契约](data-portability.md#9-冻结条件与实现顺序) |
+| 通用 CSV 预览与持久批次如何复现与核对 | [实验 profile 与入口](validation/portability-cases.md#51-e-csv-输入预览候选)、[手写合成材料](validation/csv-preview-cases.json)、[宿主持久任务与批次](validation/portability-cases.md#52-e-csv-持久任务与原子发布候选)、[Android 只读预览](validation/portability-cases.md#516-android-csv-只读导入预览)、[普通账簿分批导入与续跑](validation/portability-cases.md#518-android-普通账簿-csv-持久导入)、[已选恢复账簿的分段归档](data-portability.md#415-已选恢复账簿的-csv-历史归档契约) |
 | 手机布局、家族视觉和私有参考如何约束 | [移动端 UI 规范](design/mobile-experience.md)、[UI 采用决策](adr/0003-ui-family-and-private-references.md) |
 | 日常开发、分支、版本和验证怎么做 | [开发规范](development/README.md) |
 | 协作、Git、PR、Rulesets 与自动化如何约束 | [治理导航](governance/README.md) |
@@ -30,7 +31,7 @@
 | 源码可见与个人自部署的许可边界 | [许可策略](licensing-strategy.md) |
 | 已接受的决定和后续决策入口 | [ADR 索引](adr/README.md) |
 | 现在到哪一步、下一步做什么 | [当前状态](status/current.md)、[接下来的事项](status/current.md#接下来的事项) |
-| 历史推进与验收记录 | [2026 年 11 月开发记录](devlogs/2026-11.md)、[2026 年 10 月开发记录](devlogs/2026-10.md) |
+| 历史推进与验收记录 | [2026 年 12 月开发记录](devlogs/2026-12.md)、[2026 年 11 月开发记录](devlogs/2026-11.md)、[2026 年 10 月开发记录](devlogs/2026-10.md) |
 
 ## 来源与维护
 

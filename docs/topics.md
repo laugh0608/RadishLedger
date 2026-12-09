@@ -9,7 +9,7 @@
 - 子专题复用现有正式文档或稳定章节。M0-A–M0-E 是风险验证工作包，D-* / E-* 是实施任务，A / B / C / S / E / T 编号继续表示各自案例或验收，不重新编号为另一套专题。
 - current 维护阶段判断、跨专题接续顺位与阻塞；任务的详细范围、局部实施结果与案例分别留在原矩阵 / 案例章节，历史运行证据留在 devlog。地图只链接来源，不同步数值或逐项执行状态。
 
-任务可分期交付，但“规格可评审”“宿主实验通过”“设备验收完成”和“生产交付”不能互相替代；M0 工作包取得部分证据不等于 M0 退出。当前阅读从 [current](status/current.md#接下来的事项)进入子专题，了解全局则从产品范围、路线图进入本页。
+任务可分期交付，但“规格可评审”“宿主实验通过”“设备验收完成”和“生产交付”不能互相替代。按[ADR 0004](adr/0004-internal-development-and-platform-exits.md)，允许 M0 未全部退出时经准入核对进入受限内部开发；Android 真机风险在 M1 正式退出前关闭，iOS 在 M2 双端准入前关闭。M0 局部证据与内部流程均不等于整体 M0 或正式 M1 通过。当前阅读从 [current](status/current.md#接下来的事项)进入子专题，了解全局则从产品范围、路线图进入本页。
 
 ## 大专题与需求归属
 
@@ -35,9 +35,9 @@ R01–R12 的原定义保持唯一来源；本表是归属映射，不改变 MVP
 | 移动端体验与核心接入 | [M0-B 桥接](development/mobile-core-validation.md#2-m0-b桥接与最小核心接入) | B01–B06；FFI、release、线程 / 所有权与依赖 | [实验入口](development/mobile-core-prototype.md)、[真机操作单](development/mobile-core-validation.md#64-单批操作单与验收停止线)；current 保留 Android 与真机阻塞 |
 | 隐私、密钥与恢复保护 | [M0-C 加密与系统密钥](development/mobile-core-validation.md#3-m0-c加密与系统密钥) | 原 C 矩阵；T08–T12、T23 | 原矩阵与实验记录；真实系统认证、文件保护和硬件证据独立，不从桥接通过推导 |
 | 连接与多端同步 | [D 实施任务](validation/sync-cases.md#5-后续实施任务与运行条件) | D-DB / D-CLIENT / D-ENVELOPE / D-RECOVERY / D-E2E；S01–S24 | 原第 5.1 节 D-DB 结果及 current；其他任务按原范围和前置推进，发布 T 映射见原第 6 节 |
-| 数据交换、归档与迁移 | [E-CSV](data-portability.md#1-通用-csv) | E01–E08 / T16；原输入预览、持久批次、E07 受限撤销 | [案例与任务](validation/portability-cases.md#5-实施任务与证据)、第 5.1–5.3 节局部结果；current 维护后续切片与未覆盖范围 |
+| 数据交换、归档与迁移 | [E-CSV](data-portability.md#1-通用-csv) | E01–E08 / T16；原输入预览、持久批次、E07 受限撤销 | [宿主案例](validation/portability-cases.md#51-e-csv-输入预览候选)、[Android 只读预览](validation/portability-cases.md#516-android-csv-只读导入预览)、[Android 任务与续跑](validation/portability-cases.md#518-android-普通账簿-csv-持久导入)、[已选库宿主升级](validation/portability-cases.md#520-已选恢复账簿受控升级) |
 | 数据交换、归档与迁移 | [一致快照](data-portability.md#31-一致快照与保真清单) | E-SNAPSHOT：E09、E13–E14、E16；关联 T17 | [宿主候选](validation/portability-cases.md#54-e-snapshot-最小一致逻辑快照候选)、原 E 任务表与 current；需独立保全集合与真实一致读取 |
-| 数据交换、归档与迁移 | [认证容器](data-portability.md#32-认证容器与资源约束)、[暂存恢复](data-portability.md#41-恢复任务与活动切换)、[迁移](data-portability.md#5-服务器迁移) | E-CONTAINER / E-RESTORE / E-MIGRATION；原 E 与 T 对应 | [容器宿主实验](validation/portability-cases.md#56-e-container-宿主内存封装与有界解封)、[独立输入](validation/portability-cases.md#55-e-container-评审材料与输入)与[暂存宿主候选](validation/portability-cases.md#57-e-restore-受保护暂存宿主候选)、原 E 任务表与第 6 节；D-ENVELOPE / D-RECOVERY 协同，不提前冻结未决格式或跨域恢复语义 |
+| 数据交换、归档与迁移 | [认证容器](data-portability.md#32-认证容器与资源约束)、[暂存恢复与活动切换](data-portability.md#41-恢复任务与活动切换)、[迁移](data-portability.md#5-服务器迁移) | E-CONTAINER / E-RESTORE / E-MIGRATION，原 E 与 T 对应 | 容器、暂存、条件发布与物化的宿主基线见[共同案例第 5.5–5.10 节](validation/portability-cases.md#55-e-container-评审材料与输入)，恢复段 CSV 的独立密文与候选重开见[第 5.19 节](validation/portability-cases.md#519-恢复账簿-csv-历史的兼容与跨代样例)。跨域恢复与 D-ENVELOPE / D-RECOVERY 协同。 |
 | 服务交付与运维生命周期 | [安装、备份与升级](self-hosting.md)、[删除与离开](data-portability.md#7-数据删除与离开产品) | M2 / M3；T13、T19–T22，恢复同时引用 T15 / T18 | 原交付清单与发布验收；远期临近实施再细化，不据文档宣布服务已交付 |
 
 ## 近期任务的读取链
@@ -46,10 +46,12 @@ R01–R12 的原定义保持唯一来源；本表是归属映射，不改变 MVP
 
 | 接续项 | 牵头 / 协同 | 标准与证据入口 |
 | --- | --- | --- |
+| 已选账簿 CSV 与跨代归档 | 数据交换、归档与迁移，账务与本地存储协同 | [分段归档与来源归属](data-portability.md#415-已选恢复账簿的-csv-历史归档契约) · [已选库凭备份升级](data-portability.md#416-已选恢复账簿受控升级) · [首批发布前的宿主验收](validation/portability-cases.md#521-已选账簿登记与首次发布前恢复) |
 | E-CSV 受限撤销 E07 | 数据交换、归档与迁移；账务、隐私协同 | [E 案例](validation/portability-cases.md#2-csv-输入批次与导出)、[局部验证入口](validation/portability-cases.md#53-e-csv-受限撤销候选)及[current](status/current.md#接下来的事项)：原修订重检、备注编辑竞争、取消 / 强杀恢复、重复撤销与重导防复活；尚不能判定的依赖保持阻塞 |
 | E-SNAPSHOT 最小一致快照 | 数据交换、归档与迁移；账务 / 同步协同 | [只读候选](validation/portability-cases.md#54-e-snapshot-最小一致逻辑快照候选)、原 E 任务表与 current；保全事实、修订、候选、删除、来源、原意图及导入 / 撤销任务，不把摘要或原 DB 文件当归档 |
-| Android 人工流程补验 | 移动端体验与核心接入；隐私主线协同 | current 第 3 项与设备操作单；ADB 信任条件恢复后按精确授权取证，iOS / 宿主结果不替代 |
-| 两端真机 release | 隐私、密钥与恢复保护牵头；移动主线协同 | current 第 4 项、B / C 矩阵和设备操作单；保留真实认证、保护、重启与资源缺口 |
-| M0 选型与退出评审 | 移动端体验与核心接入牵头整合，六条主线协同 | current 第 5 项及路线图 M0 出口；真实证据齐备后冻结对应 ADR，再安排 M1，不从文档整理宣布退出 |
+| E-CONTAINER 与 E-RESTORE | 数据交换、归档与迁移，隐私与本地可靠性协同 | [容器和保存约束](data-portability.md#32-认证容器与资源约束) · [候选库准备与活动切换](data-portability.md#41-恢复任务与活动切换) · [Android 再次归档及空目标恢复](validation/portability-cases.md#515-android-已选账簿写入与再次归档) |
+| Android 内部账簿与普通收支 | 移动端体验与核心接入，账务与隐私主线协同 | [创建与重开](development/mobile-core-prototype.md#8-android-内部账簿的创建与重开) · [首笔收支、编辑与删除](development/mobile-core-prototype.md#81-内部账簿首笔收支) · [流水分页](development/mobile-core-prototype.md#84-普通收支的完整流水) · [业务月份汇总](development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计) |
+| 分期真机 release | 隐私、密钥与恢复保护牵头；移动主线协同 | current 条件线、B/C 矩阵与设备操作单；Android M1 / iOS M2 前分别关闭真实认证、保护、重启和资源缺口 |
+| 内部准入与逐平台出口 | 移动端体验与核心接入牵头整合，六条主线协同 | [路线图](mvp-roadmap.md#内部开发准入与正式出口)及 current：先核对内部准入与单一桥接，再交付本地流程；正式冻结按对应平台证据，不从规划调整宣布退出 |
 
 任务执行结果仍写回对应原任务 / 案例与 devlog，由 current 引用。金额 JSON、S / E 案例与冻结边界仍由原来源维护；本页只维护读取关系。

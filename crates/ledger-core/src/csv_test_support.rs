@@ -133,3 +133,21 @@ pub(crate) fn normalize(value: Value) -> Value {
         other => other,
     }
 }
+
+pub(crate) fn seed_a01_openings(store: &mut Store, a01: &Value) {
+    for (n, step) in a01["openingEvents"].as_array().unwrap().iter().enumerate() {
+        store
+            .commit(&crate::store::Write {
+                operation_id: id(100 + n),
+                event_id: id(200 + n),
+                revision_id: id(300 + n),
+                previous_revision_id: None,
+                event: Some(event_from_step(step, true)),
+                expected_sequence: None,
+                observed_balance_minor: None,
+                target_balance_minor: None,
+                resolve_candidates: BTreeSet::new(),
+            })
+            .unwrap();
+    }
+}

@@ -1,0 +1,521 @@
+{
+  "dataOrigin": "synthetic-public-restored-csv-review-inputs",
+  "baseInput": {
+    "passwordUtf8": "public-restored-review-password",
+    "archiveKeyHex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+    "archiveIdHex": "404142434445464748494a4b4c4d4e4f",
+    "saltHex": "505152535455565758595a5b5c5d5e5f",
+    "wrapNonceHex": "000102030405060708090a0b0c0d0e0f1011121314151617",
+    "contentNonceHex": "202122232425262728292a2b2c2d2e2f3031323334353637",
+    "payload": {
+      "facts": {
+        "profile": "m0-logical-snapshot-v3",
+        "currency": "CNY",
+        "minorUnitScale": 2,
+        "remoteKnowledge": "unknown",
+        "ledger": {
+          "accounts": [
+            {
+              "id": "00000000000000000000000000000001",
+              "kind": "cash",
+              "name": "合成现金",
+              "archived": false
+            }
+          ],
+          "categories": [
+            {
+              "id": "00000000000000000000000000000002",
+              "kind": "expense",
+              "name": "合成餐饮",
+              "archived": false
+            }
+          ],
+          "revisions": [
+            {
+              "id": "00000000000000000000000000000028",
+              "eventId": "00000000000000000000000000000014",
+              "predecessor": null,
+              "event": {
+                "kind": "opening",
+                "businessDate": "2026-01-01",
+                "accountId": "00000000000000000000000000000001",
+                "categoryId": null,
+                "fromAccountId": null,
+                "toAccountId": null,
+                "amountMinor": "10000"
+              }
+            },
+            {
+              "id": "00000000000000000000000000000029",
+              "eventId": "00000000000000000000000000000015",
+              "predecessor": null,
+              "event": {
+                "kind": "expense",
+                "businessDate": "2026-01-01",
+                "accountId": "00000000000000000000000000000001",
+                "categoryId": "00000000000000000000000000000002",
+                "fromAccountId": null,
+                "toAccountId": null,
+                "amountMinor": "1000",
+                "note": "合成 A"
+              }
+            },
+            {
+              "id": "0000000000000000000000000000002a",
+              "eventId": "00000000000000000000000000000016",
+              "predecessor": null,
+              "event": {
+                "kind": "expense",
+                "businessDate": "2026-01-01",
+                "accountId": "00000000000000000000000000000001",
+                "categoryId": "00000000000000000000000000000002",
+                "fromAccountId": null,
+                "toAccountId": null,
+                "amountMinor": "200",
+                "note": "合成 B"
+              }
+            }
+          ],
+          "selected": [
+            {
+              "eventId": "00000000000000000000000000000014",
+              "revisionId": "00000000000000000000000000000028"
+            },
+            {
+              "eventId": "00000000000000000000000000000015",
+              "revisionId": "00000000000000000000000000000029"
+            },
+            {
+              "eventId": "00000000000000000000000000000016",
+              "revisionId": "0000000000000000000000000000002a"
+            }
+          ],
+          "candidates": []
+        },
+        "history": [
+          {
+            "kind": "legacy",
+            "sourceSchema": 2,
+            "sequence": 2,
+            "intentHistory": [
+              {
+                "operationId": "00000000000000000000000000000064",
+                "eventId": "00000000000000000000000000000014",
+                "revisionId": "00000000000000000000000000000028",
+                "previousRevisionId": null,
+                "event": {
+                  "kind": "opening",
+                  "businessDate": "2026-01-01",
+                  "accountId": "00000000000000000000000000000001",
+                  "categoryId": null,
+                  "fromAccountId": null,
+                  "toAccountId": null,
+                  "amountMinor": "10000"
+                },
+                "expectedSequence": null,
+                "observedBalanceMinor": null,
+                "targetBalanceMinor": null,
+                "resolveCandidates": []
+              },
+              {
+                "operationId": "00000000000000000000000000000065",
+                "eventId": "00000000000000000000000000000015",
+                "revisionId": "00000000000000000000000000000029",
+                "previousRevisionId": null,
+                "event": {
+                  "kind": "expense",
+                  "businessDate": "2026-01-01",
+                  "accountId": "00000000000000000000000000000001",
+                  "categoryId": "00000000000000000000000000000002",
+                  "fromAccountId": null,
+                  "toAccountId": null,
+                  "amountMinor": "1000",
+                  "note": "合成 A"
+                },
+                "expectedSequence": null,
+                "observedBalanceMinor": null,
+                "targetBalanceMinor": null,
+                "resolveCandidates": []
+              }
+            ],
+            "imports": {
+              "sourceTargetId": "00000000000000000000000000000190",
+              "tasks": [
+                {
+                  "id": "000000000000000000000000000000c8",
+                  "profile": "m0-csv-preview-v1",
+                  "inputFingerprint": "c8dda01e2f1511014c74bce8515814084662a5f22f540bf0af45f2f90afe1787",
+                  "mappingFingerprint": "f1d6214c348d1a16e99577c9dd06f8e4033debb84aa5291aeeb3d883f3b2c35d",
+                  "mapping": {
+                    "hasHeader": false,
+                    "fields": [
+                      "kind",
+                      "amount",
+                      "date",
+                      "currency",
+                      "account",
+                      "category",
+                      "sourceId",
+                      "note"
+                    ],
+                    "sourceNamespace": "sample",
+                    "kinds": {
+                      "支出": "expense"
+                    },
+                    "accounts": {
+                      "现金": "00000000000000000000000000000001"
+                    },
+                    "categories": {
+                      "餐饮": "00000000000000000000000000000002"
+                    }
+                  },
+                  "decisions": [
+                    "import"
+                  ],
+                  "state": "complete",
+                  "total": 1,
+                  "nextRecord": 2,
+                  "batchSize": 1
+                }
+              ],
+              "rows": [
+                {
+                  "taskId": "000000000000000000000000000000c8",
+                  "record": 1,
+                  "rowId": "0000000000000000000000000000012d",
+                  "sourceId": "A",
+                  "intent": {
+                    "operationId": "00000000000000000000000000000065",
+                    "eventId": "00000000000000000000000000000015",
+                    "revisionId": "00000000000000000000000000000029",
+                    "previousRevisionId": null,
+                    "event": {
+                      "kind": "expense",
+                      "businessDate": "2026-01-01",
+                      "accountId": "00000000000000000000000000000001",
+                      "categoryId": "00000000000000000000000000000002",
+                      "fromAccountId": null,
+                      "toAccountId": null,
+                      "amountMinor": "1000",
+                      "note": "合成 A"
+                    },
+                    "expectedSequence": null,
+                    "observedBalanceMinor": null,
+                    "targetBalanceMinor": null,
+                    "resolveCandidates": []
+                  },
+                  "outcome": "imported"
+                }
+              ],
+              "sources": [
+                {
+                  "namespace": "sample",
+                  "sourceId": "A",
+                  "event": {
+                    "kind": "expense",
+                    "businessDate": "2026-01-01",
+                    "accountId": "00000000000000000000000000000001",
+                    "categoryId": "00000000000000000000000000000002",
+                    "fromAccountId": null,
+                    "toAccountId": null,
+                    "amountMinor": "1000",
+                    "note": "合成 A"
+                  },
+                  "eventId": "00000000000000000000000000000015",
+                  "revisionId": "00000000000000000000000000000029"
+                }
+              ],
+              "batches": [
+                {
+                  "taskId": "000000000000000000000000000000c8",
+                  "firstRecord": 1,
+                  "lastRecord": 1,
+                  "imported": 1,
+                  "skipped": 0
+                }
+              ],
+              "undoTasks": [],
+              "undoRows": [],
+              "undoBatches": []
+            }
+          },
+          {
+            "kind": "restored",
+            "sequence": 1,
+            "intentHistory": [
+              {
+                "operationId": "00000000000000000000000000000066",
+                "eventId": "00000000000000000000000000000016",
+                "revisionId": "0000000000000000000000000000002a",
+                "previousRevisionId": null,
+                "event": {
+                  "kind": "expense",
+                  "businessDate": "2026-01-01",
+                  "accountId": "00000000000000000000000000000001",
+                  "categoryId": "00000000000000000000000000000002",
+                  "fromAccountId": null,
+                  "toAccountId": null,
+                  "amountMinor": "200",
+                  "note": "合成 B"
+                },
+                "expectedSequence": null,
+                "observedBalanceMinor": null,
+                "targetBalanceMinor": null,
+                "resolveCandidates": []
+              }
+            ],
+            "imports": {
+              "sourceTargetId": "00000000000000000000000000000191",
+              "tasks": [
+                {
+                  "id": "000000000000000000000000000000c9",
+                  "profile": "m0-csv-preview-v1",
+                  "inputFingerprint": "c58389208792f4c27f4c800a75633a1f3ab2f84f4fdb6bb39611fd1cceda6fa6",
+                  "mappingFingerprint": "f1d6214c348d1a16e99577c9dd06f8e4033debb84aa5291aeeb3d883f3b2c35d",
+                  "mapping": {
+                    "hasHeader": false,
+                    "fields": [
+                      "kind",
+                      "amount",
+                      "date",
+                      "currency",
+                      "account",
+                      "category",
+                      "sourceId",
+                      "note"
+                    ],
+                    "sourceNamespace": "sample",
+                    "kinds": {
+                      "支出": "expense"
+                    },
+                    "accounts": {
+                      "现金": "00000000000000000000000000000001"
+                    },
+                    "categories": {
+                      "餐饮": "00000000000000000000000000000002"
+                    }
+                  },
+                  "decisions": [
+                    "skip",
+                    "import",
+                    "import"
+                  ],
+                  "state": "cancelled",
+                  "total": 3,
+                  "nextRecord": 3,
+                  "batchSize": 2
+                }
+              ],
+              "rows": [
+                {
+                  "taskId": "000000000000000000000000000000c9",
+                  "record": 1,
+                  "rowId": "00000000000000000000000000000137",
+                  "sourceId": "A",
+                  "intent": null,
+                  "outcome": "skipped"
+                },
+                {
+                  "taskId": "000000000000000000000000000000c9",
+                  "record": 2,
+                  "rowId": "00000000000000000000000000000138",
+                  "sourceId": "B",
+                  "intent": {
+                    "operationId": "00000000000000000000000000000066",
+                    "eventId": "00000000000000000000000000000016",
+                    "revisionId": "0000000000000000000000000000002a",
+                    "previousRevisionId": null,
+                    "event": {
+                      "kind": "expense",
+                      "businessDate": "2026-01-01",
+                      "accountId": "00000000000000000000000000000001",
+                      "categoryId": "00000000000000000000000000000002",
+                      "fromAccountId": null,
+                      "toAccountId": null,
+                      "amountMinor": "200",
+                      "note": "合成 B"
+                    },
+                    "expectedSequence": null,
+                    "observedBalanceMinor": null,
+                    "targetBalanceMinor": null,
+                    "resolveCandidates": []
+                  },
+                  "outcome": "imported"
+                },
+                {
+                  "taskId": "000000000000000000000000000000c9",
+                  "record": 3,
+                  "rowId": "00000000000000000000000000000139",
+                  "sourceId": "C",
+                  "intent": {
+                    "operationId": "00000000000000000000000000000067",
+                    "eventId": "00000000000000000000000000000017",
+                    "revisionId": "0000000000000000000000000000002b",
+                    "previousRevisionId": null,
+                    "event": {
+                      "kind": "expense",
+                      "businessDate": "2026-01-01",
+                      "accountId": "00000000000000000000000000000001",
+                      "categoryId": "00000000000000000000000000000002",
+                      "fromAccountId": null,
+                      "toAccountId": null,
+                      "amountMinor": "300",
+                      "note": "合成 C"
+                    },
+                    "expectedSequence": null,
+                    "observedBalanceMinor": null,
+                    "targetBalanceMinor": null,
+                    "resolveCandidates": []
+                  },
+                  "outcome": "pending"
+                }
+              ],
+              "sources": [
+                {
+                  "namespace": "sample",
+                  "sourceId": "B",
+                  "event": {
+                    "kind": "expense",
+                    "businessDate": "2026-01-01",
+                    "accountId": "00000000000000000000000000000001",
+                    "categoryId": "00000000000000000000000000000002",
+                    "fromAccountId": null,
+                    "toAccountId": null,
+                    "amountMinor": "200",
+                    "note": "合成 B"
+                  },
+                  "eventId": "00000000000000000000000000000016",
+                  "revisionId": "0000000000000000000000000000002a"
+                }
+              ],
+              "batches": [
+                {
+                  "taskId": "000000000000000000000000000000c9",
+                  "firstRecord": 1,
+                  "lastRecord": 2,
+                  "imported": 1,
+                  "skipped": 1
+                }
+              ],
+              "undoTasks": [],
+              "undoRows": [],
+              "undoBatches": []
+            }
+          },
+          {
+            "kind": "restored",
+            "sequence": 0,
+            "intentHistory": [],
+            "imports": {
+              "sourceTargetId": "00000000000000000000000000000192",
+              "tasks": [
+                {
+                  "id": "000000000000000000000000000000ca",
+                  "profile": "m0-csv-preview-v1",
+                  "inputFingerprint": "bb7278a9f8fb71e9d682cf3da9cc40274815040e936f6f499e9cb7bf008f3ffa",
+                  "mappingFingerprint": "f1d6214c348d1a16e99577c9dd06f8e4033debb84aa5291aeeb3d883f3b2c35d",
+                  "mapping": {
+                    "hasHeader": false,
+                    "fields": [
+                      "kind",
+                      "amount",
+                      "date",
+                      "currency",
+                      "account",
+                      "category",
+                      "sourceId",
+                      "note"
+                    ],
+                    "sourceNamespace": "sample",
+                    "kinds": {
+                      "支出": "expense"
+                    },
+                    "accounts": {
+                      "现金": "00000000000000000000000000000001"
+                    },
+                    "categories": {
+                      "餐饮": "00000000000000000000000000000002"
+                    }
+                  },
+                  "decisions": [
+                    "skip",
+                    "skip"
+                  ],
+                  "state": "complete",
+                  "total": 2,
+                  "nextRecord": 3,
+                  "batchSize": 2
+                }
+              ],
+              "rows": [
+                {
+                  "taskId": "000000000000000000000000000000ca",
+                  "record": 1,
+                  "rowId": "00000000000000000000000000000141",
+                  "sourceId": "A",
+                  "intent": null,
+                  "outcome": "skipped"
+                },
+                {
+                  "taskId": "000000000000000000000000000000ca",
+                  "record": 2,
+                  "rowId": "00000000000000000000000000000142",
+                  "sourceId": "B",
+                  "intent": null,
+                  "outcome": "skipped"
+                }
+              ],
+              "sources": [],
+              "batches": [
+                {
+                  "taskId": "000000000000000000000000000000ca",
+                  "firstRecord": 1,
+                  "lastRecord": 2,
+                  "imported": 0,
+                  "skipped": 2
+                }
+              ],
+              "undoTasks": [],
+              "undoRows": [],
+              "undoBatches": []
+            }
+          }
+        ]
+      },
+      "verification": {
+        "balancesMinor": {
+          "00000000000000000000000000000001": "8800"
+        },
+        "netAssetsMinor": "8800",
+        "assetsMinor": "8800",
+        "liabilitiesMinor": "0",
+        "monthlyReports": {
+          "2026-01": {
+            "incomeMinor": "0",
+            "grossExpenseMinor": "1200",
+            "refundMinor": "0",
+            "netExpenseMinor": "1200",
+            "surplusMinor": "-1200",
+            "expenseCategoriesMinor": {
+              "00000000000000000000000000000002": "1200"
+            }
+          }
+        },
+        "activeEventIds": [
+          "00000000000000000000000000000014",
+          "00000000000000000000000000000015",
+          "00000000000000000000000000000016"
+        ],
+        "selectedRevisionIds": {
+          "00000000000000000000000000000014": "00000000000000000000000000000028",
+          "00000000000000000000000000000015": "00000000000000000000000000000029",
+          "00000000000000000000000000000016": "0000000000000000000000000000002a"
+        },
+        "deletedEventIds": [],
+        "unresolvedCandidateRevisionIds": [],
+        "archivedAccountIds": [],
+        "archivedCategoryIds": []
+      }
+    }
+  }
+}

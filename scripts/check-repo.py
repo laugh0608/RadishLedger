@@ -2,7 +2,9 @@
 """Repository checks (read-only by default), using Python's standard library and Git."""
 
 import argparse
+from datetime import date
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -27,7 +29,7 @@ REQUIRED_FILES = (
     ".github/ISSUE_TEMPLATE/proposal.yml", "scripts/README.md",
     "scripts/check-repo.py", "scripts/check-repo.sh", "scripts/check-docs.sh",
     "scripts/check-text-files.sh", "scripts/tests/test_repository_checks.py",
-    ".github/workflow-sources/pr-check.json",
+    ".github/workflow-sources/pr-check.json", ".radish-assets/check.sh", ".radish-assets/policy.tsv",
 )
 TEXT_SUFFIXES = {
     ".md", ".txt", ".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini",
@@ -48,6 +50,16 @@ JSON_YAML_FILES = {
 }
 WORKFLOW_SOURCE = ".github/workflow-sources/pr-check.json"
 WORKFLOW_FILE = ".github/workflows/pr-check.yml"
+PR_ASSET_STEP = {
+    "name": "Check binary asset policy",
+    "if": "github.event_name == 'pull_request'",
+    "shell": "bash",
+    "env": {
+        "RADISH_ASSET_BASE": "${{ github.event.pull_request.base.sha }}",
+        "RADISH_ASSET_HEAD": "${{ github.event.pull_request.head.sha }}",
+    },
+    "run": 'bash .radish-assets/check.sh --range "$RADISH_ASSET_BASE" "$RADISH_ASSET_HEAD"',
+}
 MAX_FILE_BYTES = 5 * 1024 * 1024
 OPENSSL_SOURCE_PREFIX = "third-party/openssl-src/"
 OPENSSL_SOURCE_MANIFEST = "third-party/openssl-src-upstream.json"
@@ -267,6 +279,102 @@ def table_cells(line):
     return re.split(r"(?<!\\)\|", line.strip().strip("|"))
 
 
+ARCHITECTURE_MAP = "docs/architecture/architecture-map.html"
+
+
+class ArchitectureMapParser(HTMLParser):
+    """Read the same embedded data and document links as the offline viewer."""
+
+    def __init__(self):
+        super().__init__()
+        self.payloads = []
+        self.in_data = False
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if tag == "script" and attributes.get("id") == "map-data":
+            self.in_data = attributes.get("type") == "application/json"
+            if self.in_data:
+                self.payloads.append("")
+        if tag == "a" and "href" in attributes:
+            self.links.append(attributes["href"])
+
+    def handle_data(self, data):
+        if self.in_data:
+            self.payloads[-1] += data
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.in_data = False
+
+
+def architecture_map_links(html):
+    parser = ArchitectureMapParser()
+    parser.feed(html)
+    parser.close()
+    if len(parser.payloads) != 1:
+        raise ValueError("expected one embedded map-data JSON block")
+    data = json.loads(parser.payloads[0], object_pairs_hook=unique_object,
+                      parse_constant=reject_json_constant)
+    if not isinstance(data, dict) or not isinstance(data.get("reviewed"), str):
+        raise ValueError("missing review date")
+    date.fromisoformat(data["reviewed"])
+    states = data.get("states")
+    if not isinstance(states, dict) or not states:
+        raise ValueError("missing status definitions")
+    for label, state in states.items():
+        if not label or not isinstance(state, dict) or not all(
+            isinstance(state.get(key), str) and state[key].strip() for key in ("meaning", "color")
+        ):
+            raise ValueError(f"invalid status definition: {label}")
+    nodes = data.get("nodes")
+    if not isinstance(nodes, list) or not nodes:
+        raise ValueError("expected a nonempty node list")
+    by_id = {}
+    links = parser.links
+    for node in nodes:
+        if not isinstance(node, dict) or not all(isinstance(node.get(key), str) and node[key].strip()
+                for key in ("id", "title", "status", "stage", "note", "source")):
+            raise ValueError("incomplete node")
+        node_id = node["id"]
+        if node_id in by_id:
+            raise ValueError(f"duplicate node ID: {node_id}")
+        if node["status"] not in states:
+            raise ValueError(f"{node_id}: unknown status")
+        if "parent" not in node or not (node["parent"] is None or isinstance(node["parent"], str)):
+            raise ValueError(f"{node_id}: invalid parent")
+        upstream = node.get("upstream")
+        if not isinstance(upstream, list) or not all(isinstance(item, str) for item in upstream):
+            raise ValueError(f"{node_id}: invalid upstream list")
+        if node_id in upstream or len(set(upstream)) != len(upstream):
+            raise ValueError(f"{node_id}: self or duplicate upstream")
+        by_id[node_id] = node
+        links.append(node["source"])
+        if "code" in node:
+            links.append(node["code"])
+    roots = [key for key, node in by_id.items() if node["parent"] is None]
+    if len(roots) != 1:
+        raise ValueError("expected exactly one root")
+    for node_id, node in by_id.items():
+        if set(node["upstream"]).difference(by_id):
+            raise ValueError(f"{node_id}: unknown upstream")
+        seen = set()
+        parent = node["parent"]
+        while parent is not None:
+            if parent not in by_id or parent in seen:
+                raise ValueError(f"{node_id}: missing parent or parent cycle")
+            seen.add(parent)
+            parent = by_id[parent]["parent"]
+    for link in links:
+        if not isinstance(link, str) or not link.strip():
+            raise ValueError("empty map link")
+        parsed = urlsplit(link)
+        if parsed.scheme or parsed.netloc or not parsed.path or parsed.path.startswith("/"):
+            raise ValueError(f"expected repository-relative map link: {link}")
+    return links
+
+
 def check_docs(root, files, texts):
     errors, bodies, anchors = [], {}, {}
     for name, text in texts.items():
@@ -292,6 +400,11 @@ def check_docs(root, files, texts):
                 if len(table_cells(lines[row])) != width:
                     errors.append(f"{name}:{row + 1}: table row width differs")
     file_set = set(files)
+    try:
+        links_by_file = {ARCHITECTURE_MAP: architecture_map_links(texts.get(ARCHITECTURE_MAP, ""))}
+    except ValueError as error:
+        errors.append(f"{ARCHITECTURE_MAP}: {error}")
+        links_by_file = {}
     for name, body in bodies.items():
         # Current documentation uses inline links or reference definitions.
         links = re.findall(r"\[[^\]\n]*\]\((<[^>\n]+>|[^\s)]+)(?:\s+\"[^\"]*\")?\)", body)
@@ -300,6 +413,8 @@ def check_docs(root, files, texts):
         for label, ref in re.findall(r"\[([^\]\n]+)\]\[([^\]\n]*)\]", body):
             if (ref or label) not in definitions:
                 errors.append(f"{name}: undefined reference link: {ref or label}")
+        links_by_file[name] = links
+    for name, links in links_by_file.items():
         for link in links:
             parsed = urlsplit(link.strip("<>"))
             if parsed.scheme or parsed.netloc:
@@ -535,7 +650,8 @@ def check_governance(root, files, documents):
         steps = job.get("steps", [])
         require(
             isinstance(steps, list) and all(
-                isinstance(step, dict) and "continue-on-error" not in step and "if" not in step
+                isinstance(step, dict) and "continue-on-error" not in step
+                and ("if" not in step or (job_id == "repo-hygiene" and step == PR_ASSET_STEP))
                 for step in steps
             ),
             f"workflow {job_id}: steps cannot mask failures or skip checks",
@@ -543,8 +659,9 @@ def check_governance(root, files, documents):
     hygiene = jobs.get("repo-hygiene", {})
     require(hygiene.get("name") == "Repo Hygiene" and "if" not in hygiene and "needs" not in hygiene, "workflow: Repo Hygiene must run independently")
     steps = hygiene.get("steps", [])
-    if isinstance(steps, list) and len(steps) == 2 and all(isinstance(s, dict) for s in steps):
-        checkout, check = steps
+    if isinstance(steps, list) and len(steps) == 3 and all(isinstance(s, dict) for s in steps):
+        checkout, asset_check, check = steps
+        require(asset_check == PR_ASSET_STEP, "workflow: binary asset check must run on the PR base/head range")
         require(
             bool(re.fullmatch(r"actions/checkout@[0-9a-f]{40}", str(checkout.get("uses", "")))),
             "workflow: checkout must use full commit SHA",
@@ -561,7 +678,7 @@ def check_governance(root, files, documents):
             "workflow: full check and PR range must be passed through environment",
         )
     else:
-        errors.append("workflow: expected candidate checkout and full repository check")
+        errors.append("workflow: expected candidate checkout, PR binary asset check and full repository check")
     candidate = jobs.get("candidate-quality", {})
     require(
         candidate.get("name") == "Candidate Quality" and candidate.get("if") == "always()"

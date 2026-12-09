@@ -19,7 +19,7 @@ python3 -B scripts/check-repo.py
 | 入口 | 实际检查 |
 | --- | --- |
 | `check-text-files` | Git 已跟踪和未忽略的未跟踪文件，UTF-8、无 BOM、LF、末尾换行、尾随空白、JSON / Issue JSON-compatible YAML 解析、重复键、生成 workflow 与来源逐字一致 |
-| `check-docs` | 上述文本检查，加 Markdown 本地链接 / 锚点、代码围栏、表格列数、根协作入口一致 |
+| `check-docs` | 上述文本检查，加 Markdown 本地链接 / 锚点、代码围栏、表格列数、根协作入口一致，以及 HTML 架构图的单根树、节点状态、上下游引用与仓库依据链接 |
 | `check-repo` | 上述检查，加必需资产、版本格式、远端目标 / Ruleset / workflow / Issue 配置契约、强制跟踪忽略产物的拒绝、无门禁语言实现阻断、实际 Git diff 空白与可选 PR 提交范围；运行检查器自身的负向回归 |
 | `check-core` | Rust fmt、锁定 workspace all-features test（账务、并发、进程恢复、密码向量与 bootstrap）、all-targets clippy、C header 的 clang 语法检查；不执行移动设备构建 |
 | `check-mobile` | 锁定 pub、Dart format、fatal-infos analyze、Flutter test；实际加载宿主 Rust / SQLCipher，另验证 UI 错误 / 取消 / 晚结果与平台字节缓冲区；不验证真实系统认证 |
@@ -42,6 +42,8 @@ Issue 表单继续使用 JSON-compatible YAML，按 JSON 完整解析。其他�
 ## 自动化契约与扩展
 
 `PR Checks` 在合并候选执行 `check-repo`，提交检查不把 GitHub 合成 merge commit 当作用户提交。真实 merge commit 根据父提交数量豁免 Conventional Commits；单父提交即使以 `Merge` 开头也不能绕过检查。PR 范围拒绝已知 AI 的 `Co-authored-by` 署名。
+
+`Repo Hygiene` 在 PR 上先执行 `bash .radish-assets/check.sh --range "$RADISH_ASSET_BASE" "$RADISH_ASSET_HEAD"`。两个环境变量分别取自 PR 的 base SHA 和 head SHA。治理校验固定这一步的位置、事件条件和调用，完整仓库检查在 PR 与手动触发时均执行。
 
 workflow 在独立 runner 并行运行 `Repo Hygiene`、`Core Quality` 和 `Mobile Quality`。`Core Quality` 使用 `rust-toolchain.toml` 对应的 Rust 执行 `check-core`，`Mobile Quality` 使用同版 Rust 与 [setup-flutter-ci.py](setup-flutter-ci.py) 固定的 Flutter revision 执行 `check-mobile`。设置脚本只接受 GitHub Actions 环境，在 RUNNER_TEMP 准备 SDK。`Candidate Quality` 必须 `always()` 等待三项，只接受三项全部 `success`。检查器验证组件与聚合、权限、凭据、Action pin 和触发契约。负向回归实际执行聚合脚本，覆盖任一组件失败、取消、跳过或缺失。
 
@@ -135,7 +137,7 @@ Unix 宿主的 `check-core.sh` 还执行 `store::pager_tests`：独占子进程�
 
 ### M0-E 认证容器评审材料
 
-`python3.14 -B scripts/check-archive-review.py`（Python 3.11+ 标准库）只读[公开合成输入](../docs/validation/archive-container-review-inputs.json)，独立检查固定偏移、长度、SHA、AAD 和 11 个预检调度，复核 R01–R24 映射及材料版本 2 的独立 Go 输出 / 源码指纹；它不运行 KDF / AEAD 或产品 codec。该[已批准宿主候选](../docs/data-portability.md#321-e-container-首个宿主候选与实施边界)的真实认证与业务验证由 Cargo 执行；材料脚本未新增 CI job，不能据此关闭 E10–E12 / E15–E16。
+`python3.14 -B scripts/check-archive-review.py`（Python 3.11+ 标准库）只读公开合成材料，独立检查 `0.1` 的固定偏移、长度、SHA、AAD、11 个预检调度与 R01–R24 映射，以及 `0.2`、`0.3` 的版本、清单、长度和向量指纹。真实 KDF / AEAD 与业务验证由 Cargo 执行。见[旧版材料](../docs/validation/archive-container-review-inputs.json)和[恢复后归档向量](../docs/validation/archive-restored-review-vector.json)。
 
 `CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core archive_container --jobs 4` 定向运行内存 seal / open：独立完整密文、预检、认证分层、非法认证载荷、资源、取消、原库保全及 A11 / v2 / v3 保真。也由 `check-core.sh` 自动发现。固定 64 MiB KDF 共用执行名额，测试显式串行昂贵部分；整个定向批次约两分钟，并非单次 KDF 或设备耗时结论。使用 tempfile 合成库，结束自动回收；无端口、长期进程、移动安装、文件恢复或系统密钥项。范围与未覆盖证据见[宿主实验](../docs/validation/portability-cases.md#56-e-container-宿主内存封装与有界解封)。
 
@@ -143,10 +145,66 @@ Unix 宿主的 `check-core.sh` 还执行 `store::pager_tests`：独占子进程�
 
 脚本只接受仓库公开合成 fixture，显式禁用 GOPROXY / GOSUMDB、工具链自动获取和遥测，build 限两路 / 120 秒、oracle 限 20 秒，无端口或后台任务。`main.go` / `go.mod` / 二进制 / 专属 cache / 输出与 provenance 保留在排他忽略目录；结束后无运行资源，材料可按本批精确目录另行清理。模块指纹只覆盖 `.go` 源文件及 LICENSE，不代表汇编、编译器或完整供应链已审计。复现后的 `outputs.json` 应逐项匹配 `cryptoExpected`（除 provenance）；原材料 SHA 记录生成时的版本 1 输入，版本 2 加入输出后文件自身 SHA 随之变化，不能误称原文件指纹等于现版本。
 
+在向量命令添加 `--restored` 并使用新的排他目录，可从[公开双段输入](../docs/validation/archive-restored-review-input.json)复现 `0.2` 向量。独立 Go 入口和既有密码 helper 共用相同的离线工具与模块；复现比对已登记向量的 `output`。源码指纹覆盖生成的 `main.go`、一个 NUL 分隔字节及 `restored.go` 的拼接。Cargo 的 `archive_container::restored` 与 `restored_snapshot_checks_csv_history` 定向用例分别覆盖独立向量、版本 / 预算与真实恢复库封装；暂存和跨代恢复另验。
+
+同一入口添加 `--restored-csv` 可复现 [三代 CSV 向量](../docs/validation/archive-restored-csv-review-vector.json)。Go 从[公开输入](../docs/validation/archive-restored-csv-review-input.json)的有序 JSON 去除布局空白，独立累计各段清单，再生成完整密文。宿主定向命令为 `cargo test --locked --offline -p radishledger-core --lib restored_archive_csv`，覆盖三版兼容、归属与资源上限。[分层验收](../docs/validation/portability-cases.md#519-恢复账簿-csv-历史的兼容与跨代样例)
+
 ### M0-E 受保护暂存恢复
 
-`CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core restore_stage --jobs 4` 覆盖独立新 DB Key 的 SQLCipher 暂存、A11 / A06 / A04 与 v2 / v3 历史保真、重开 / 取消 / SQL 拒绝、归属 / 文件 / 预算与显式放弃。也由 `check-core.sh` 执行，无新依赖或迁移用户库。详细契约和未覆盖范围见[暂存宿主候选](../docs/validation/portability-cases.md#57-e-restore-受保护暂存宿主候选)。
+`CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core restore_stage::tests --jobs 4` 覆盖独立新 DB Key 的 SQLCipher 暂存、A11 / A06 / A04 与 v2 / v3 历史保真、重开 / 取消 / SQL 拒绝、归属 / 文件 / 预算与显式放弃。也由 `check-core.sh` 执行，无新依赖或迁移用户库。详细契约和未覆盖范围见[暂存宿主候选](../docs/validation/portability-cases.md#57-e-restore-受保护暂存宿主候选)。
 
-Unix 父测试实际调度 10 个准备点和数据库删除后的子进程 SIGKILL；只向自己创建的 worker 匿名 stdin 传随机合成暂存钥，参数 / 文件 / 日志不存钥。单 worker 最多等 20 秒，由父测试 Drop 回收进程；tempfile 回收本批原库 / 归档 / 暂存 / 明文扫描正向对照，未使用固定真实目录、端口、设备或系统项。ignored worker 是内部入口，父测试已覆盖它；不得单独当成未执行的业务能力或重复通过数。完整批次包含多次 64 MiB KDF 且共用测试串行锁，约数分钟，不等于单次 KDF / 真机性能。
+Unix 父测试实际调度 11 个准备点和 7 个放弃 / 清理点的子进程 SIGKILL。只向自己创建的 worker 匿名 stdin 传随机合成暂存钥。单 worker 最多等 20 秒，由父测试 Drop 回收；tempfile 回收本批合成文件。ignored worker 是内部入口，计数以父测试为准。完整批次包含多次 64 MiB KDF 并共用测试串行锁，整批耗时与单次 KDF 或真机性能分别衡量。
 
-暂存 schema 1001 是内部未发布候选，原 schema 1–3 不升级；Task / Ticket 保留在内存和合成定位材料，新钥尚无平台保存。结果只表示完整核对后的未发布目标，不代表活动切换、原队列可继续、空白设备恢复或生产备份文件保存。未知临时文件 / 缺 owner、目录仍在但 stage.db 缺失的阶段判定、discard 撤除后的终结窗口及最终定位材料删除异常均保留为缺口；现有原任务重试证据不覆盖这些窗口，不递归清理来制造成功。
+暂存 schema 1001 是内部未发布候选，原 schema 1–3 沿用原打开方式。Task / Ticket 保留在内存和合成定位材料，新钥尚无平台保存。覆盖首次未建库继续、已建库后缺库 / 零长度替换拒绝、v1 owner 兼容、旧 discard 撤除后继续清理及清理无归属时停止。结果限于宿主暂存，活动切换、旧队列运行、空白设备恢复和生产备份保存需另验。
+
+### M0-E 活动条件发布宿主实验
+
+`CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core restore_stage::restore_selection::tests --jobs 4` 使用两套真实 SQLCipher 合成库、独占 0700 目录、固定文件锁和原子替换。覆盖旧库变化与晚写、发布失败、取消、未定恢复、候选不可解锁及选择损坏。父测试只向自己启动的 worker 经 stdin 传合成钥，等待窗口 20 秒，结束回收 worker 和本批 tempfile。也由 `check-core.sh` 在 Unix 测试构建中执行。实际证据及生产前置见 [E18 / E19 宿主验收](../docs/validation/portability-cases.md#58-e18-与-e19-活动条件发布宿主验收候选)。
+
+### M0-E 暂存物化宿主实验
+
+`CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core restore_materialization --jobs 4 -- --skip restored_snapshot_tests --skip restore_roundtrip_tests` 使用实际认证归档和 schema 1001 暂存生成独立 SQLCipher 候选。覆盖原事实及历史保真、CSV 查重、原任务重试、条件选择、新本地写入与精确清理。Unix 父测试在四个物化边界调度实际 SIGKILL，合成钥仅经匿名 stdin，单 worker 等待上限 20 秒，结束回收本批 worker 和 tempfile。也由 `check-core.sh` 执行。原 Store 及快照入口拒绝测试专用布局。见[宿主验收](../docs/validation/portability-cases.md#59-暂存物化宿主验收候选)。
+
+### M0-E 恢复库只读一致捕获
+
+`CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core restored_snapshot --jobs 4` 使用 Unix 测试专用 SQLCipher schema 1003，从实际已选恢复库取得内存快照。覆盖双连接并发、新旧观察序号、A04 删除后恢复、CSV 历史及待处理身份、预算 / 取消、未知字段和早期 1002 重开。也由 `check-core.sh` 执行。归档封装和独立回环需另验。见[宿主验收](../docs/validation/portability-cases.md#510-恢复后再次归档验收候选)。
+
+`CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core --lib restore_roundtrip --jobs 4` 验证 `0.2` 通过 schema 1004 暂存、schema 1005 候选与条件选择在多个独占目录恢复。覆盖实际 CSV 历史、新交易、取消续作、错口令和篡改保全。测试仅使用合成资料和自动回收的 tempfile 目录。
+
+`cargo test --locked --offline -p radishledger-core --lib restored_csv_` 覆盖 `0.3` 三段向量、1006 暂存与 1007 候选的提交前后强杀、按原任务续作及索引篡改。`cargo test --locked --offline -p radishledger-core --test bootstrap_process restored_csv_candidate` 从正常入口验证重选同一输入、独立保护和移除源文件后的跨进程重开。两者也随 `check-core.sh` 运行。[跨代验收](../docs/validation/portability-cases.md#519-恢复账簿-csv-历史的兼容与跨代样例)
+
+`cargo test --locked --offline -p radishledger-core selected_csv_upgrade` 覆盖已选库的来源校验、取消、事务强停、重开及再次归档。实际旧版兼容须另将 `M0_PREVIOUS_SELECTED_WORKER` 指向升级前构建并独立保存的宿主 worker，再运行 `cargo test --locked --offline -p radishledger-core --test bootstrap_process selected_csv_upgrade_previous_worker_refuses_new_layout -- --ignored`。用例会让旧程序先写入旧布局，再尝试读写新布局。目标为合成临时目录。[已选库升级验收](../docs/validation/portability-cases.md#520-已选恢复账簿受控升级)
+
+`cargo test --locked --offline -p radishledger-core selected_csv_regist` 运行一项核心测试和一项跨进程测试，覆盖已选账簿任务登记、重试、预算回滚，以及首批发布前的归档回读与独立恢复。测试使用临时 SQLCipher 库和宿主 worker。[登记与独立恢复验收](../docs/validation/portability-cases.md#521-已选账簿登记与首次发布前恢复)
+
+### M0-E 新建归档文件
+
+`CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core --lib e15_ --jobs 4` 验证 Unix 宿主私有目录上的有界文件写入、回读认证、无覆盖发布、未定结果复核及独立 SQLCipher 暂存恢复。`restore_roundtrip` 在宿主机上从实际保存的 `0.2` 文件开始第一代独立恢复。两组都由 `check-core.sh` 执行。
+
+E15 的父测试在发布前后强杀自己启动的 worker，单 worker 等待上限为 20 秒。密文经匿名 stdin 传入，使用固定公开测试口令。父测试核对残留后回收本次独占 tempfile，复核入口保留未确认归属的临时文件。实际覆盖范围见 [E15 宿主文件验收](../docs/validation/portability-cases.md#511-e15-宿主新建归档文件)。
+
+### M0 Android 内部账簿创建与重开
+
+Android 的 `lib/main.dart` 使用 `--dart-define=RADISH_INTERNAL_LEDGER=true` 选择内部账簿页面。按设备授权范围取实际运行证据，使用合成口令与恢复材料。宿主可在 `apps/m0_probe` 执行 `flutter test --no-pub test/internal_ledger_test.dart`，经实际薄 C ABI 和 SQLCipher 验证创建确认、窄屏、账户分类和收支录入，以及页面重建后重新解锁核对交易与余额。平台保护使用替身。[内部账簿实现](../docs/development/mobile-core-prototype.md#8-android-内部账簿的创建与重开)
+
+在仓库根执行 `CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core --test bootstrap_process --jobs 4`，覆盖实际子进程创建中断、待恢复 WAL、记账提交前回滚与提交后新 PID 原操作核对。定向复现可在命令末尾加 `local_book_reopens_receipts_transactions_and_balances_across_processes`。[首笔收支实现与复现](../docs/development/mobile-core-prototype.md#81-内部账簿首笔收支)
+
+同一跨进程用例也覆盖普通收支编辑在提交前、提交后被强杀以及重开重试。A08 两个月的独立汇总预期可用 `cargo test --locked -p radishledger-core --lib local_edit_reopens_with_a08_months_and_category_totals` 单独复验。[编辑契约与设备结果](../docs/development/mobile-core-prototype.md#82-普通收支的日期与金额编辑)
+
+上述跨进程用例也会在普通收支删除提交前后强杀，重开后核对原流水或删除修订、余额、保存回执及原操作重放。`cargo test --locked -p radishledger-core --lib ordinary_delete_` 单独覆盖删除对月度分类汇总的影响、历史保全、过期与冲突拒绝，以及交易显式恢复后的旧删除重放。[普通收支删除契约](../docs/development/mobile-core-prototype.md#83-普通收支删除)
+
+完整流水可用 `cargo test --locked -p radishledger-core --lib entry_pages_cover_ties_boundaries_and_reject_stale_reads` 复验同日排序、分页边界和并发变更。上述 Flutter 宿主入口覆盖从已打开的账簿浏览历史、取消翻页、错口令及重新解锁。[完整流水契约](../docs/development/mobile-core-prototype.md#84-普通收支的完整流水)
+
+月汇总可用 `cargo test --locked -p radishledger-core --lib local_month_summaries_match_the_shared_checkpoints` 对照 A01、A02、A06、A08，覆盖期初、转账、跨月退款、归档改名和跨月编辑。Flutter 的 `test/internal_ledger_test.dart` 经真实薄桥接验证选月、空月、拒绝与重新解锁，以及删除后的分类净额。[月汇总契约](../docs/development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计)
+
+授权并核对隔离 Android 目标后，在 `apps/m0_probe` 执行 `flutter test --no-pub -d <已确认的模拟器> integration_test/internal_ledger_test.dart`。先按 debug 模式生成 Flutter 插件登记，避免复用 release 模式的生成文件。执行会安装 Android 测试包，测试期间口令和恢复材料只在测试进程内使用。该入口核对同进程页面重建及 A11 保全。正常 release 的实际键盘、后台和 App 新 PID 证据单独记录，按实际包及覆盖动作取证。[设备验收范围](../docs/development/mobile-core-prototype.md#8-android-内部账簿的创建与重开)
+
+内部归档可用 `cargo test --locked -p radishledger-core --lib archive_captures_authenticated_history` 核对真实 SQLCipher 历史、回读和错口令。`apps/m0_probe` 内的 `flutter test --no-pub test/archive_download_test.dart` 经薄桥接覆盖发布前取消和回读被改动；提供方使用宿主替身。实际 Downloads 的验收在 Android release 单独进行。[内部归档契约](../docs/development/mobile-core-prototype.md#86-新建独立加密归档)
+
+从文件恢复到独立空暂存的宿主回归复用上述 Rust A11 归档测试，并核对已有目标拒绝、重新打开和精确放弃。`test/restore_archive_test.dart` 使用独立 Go 归档向量，验证真实薄桥接、错误口令与前后台清理；系统文档选择器及强停后的新任务另在模拟器 release 验收。[恢复暂存契约](../docs/development/mobile-core-prototype.md#87-从实际归档恢复到空暂存并核对)
+
+候选准备和重开可在仓库根用 `CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core --test bootstrap_process restore_candidate_reopens_a11_under_the_same_identity_across_processes --jobs 4` 复验。独立进程经 stdin 使用合成平台钥，从真实 A11 归档重建候选，核对同身份续作、错误钥、缺库保全和空新队列。在 `apps/m0_probe` 执行 `flutter test --no-pub test/restore_archive_test.dart`，经真实薄桥接及平台替身核对认证取消、阻断、重试、页面重开和后台晚结果。实际 Android Keystore 认证与强停新 PID 使用另行确认的 release 目标。[候选验收](../docs/validation/portability-cases.md#513-android-候选账簿准备与重开)
+
+同一 Rust 进程用例还覆盖已选账簿的旧操作拒绝、保存前后 SIGKILL、同交易重开、`0.2` 回读认证及空目标恢复。Flutter 用例从正常活动入口核对设备保护替身分别授权保存、查询和再次归档。实际下载与系统认证使用另行确认的 release 目标。[已选账簿验收](../docs/validation/portability-cases.md#515-android-已选账簿写入与再次归档)
+
+同一 Rust 进程用例也覆盖已选账簿的只读 CSV 预览、选择 ID 与序号过期拒绝。普通账簿的 A01 选择、映射及后台清理可在 `apps/m0_probe` 运行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name 'CSV 从活动账簿映射 A01'` 复验。宿主调用实际薄桥接，文件选择器使用替身。实际系统选择器和平台只读缓冲的前后台证据见 [Android CSV 验收](../docs/validation/portability-cases.md#516-android-csv-只读导入预览)。

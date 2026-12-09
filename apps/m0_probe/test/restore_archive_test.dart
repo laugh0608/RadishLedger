@@ -1,0 +1,357 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:radishledger_probe/internal_ledger_app.dart';
+import 'package:radishledger_probe/src/bootstrap.dart';
+import 'package:radishledger_probe/src/internal_ledger.dart';
+import 'package:radishledger_probe/src/restore_archive.dart';
+import 'package:radishledger_probe/src/restore_candidate.dart';
+import 'package:radishledger_probe/src/restore_page.dart';
+
+({List<int> cipher, String password}) _fixture() {
+  final vector = jsonDecode(
+    File(
+      '../../docs/validation/archive-container-review-inputs.json',
+    ).readAsStringSync(),
+  );
+  final hex = vector['cryptoExpected']['archiveHex'] as String;
+  return (
+    cipher: [
+      for (int i = 0; i < hex.length; i += 2)
+        int.parse(hex.substring(i, i + 2), radix: 16),
+    ],
+    password: vector['baseInput']['passwordUtf8'] as String,
+  );
+}
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  final element = find.text(label);
+  await tester.ensureVisible(element);
+  await tester.tap(element);
+  await tester.pump();
+}
+
+Future<void> _until(WidgetTester tester, bool Function() done) async {
+  for (var count = 0; count < 400; count++) {
+    await tester.pump(const Duration(milliseconds: 20));
+    if (done()) return;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+  }
+  fail('恢复预期状态未出现');
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('系统选择取消、独立向量恢复、错口令及后台收回暂存', (tester) async {
+    final root = Directory.systemTemp.createTempSync('rl_restore_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final (:cipher, :password) = _fixture();
+    final stage = 'archive-${'1' * 32}';
+    final dir = Directory('${root.path}/$stage');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var choose = false;
+    Completer<void>? copying;
+    messenger.setMockMethodCallHandler(archivePicker, (_) async => choose);
+    messenger.setMockMethodCallHandler(archiveInput, (call) async {
+      expect(call.arguments['limit'], greaterThan(cipher.length));
+      expect(call.arguments['magic'], cipher.take(8).toList());
+      dir.createSync();
+      File('${dir.path}/source.rla').writeAsBytesSync(cipher);
+      if (copying != null) await copying.future;
+      return {'directory': root.path, 'stage': stage};
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(archivePicker, null);
+      messenger.setMockMethodCallHandler(archiveInput, null);
+    });
+    final ledger = InternalLedger(root.path, const SystemProtection());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RestorePage(ledger: ledger, protectionAvailable: false),
+      ),
+    );
+    Future<void> tap(String label) => _tap(tester, label);
+    Future<void> until(bool Function() done) => _until(tester, done);
+
+    await until(() => find.byType(LinearProgressIndicator).evaluate().isEmpty);
+    await tap('选择本机归档');
+    await tester.pumpAndSettle();
+    expect(dir.existsSync(), false);
+    choose = true;
+    await tap('选择本机归档');
+    await until(() => find.byType(TextField).evaluate().isNotEmpty);
+    await tester.enterText(find.byType(TextField), 'wrong');
+    await tap('恢复到空暂存并核对');
+    await until(() => find.textContaining('归档口令不正确').evaluate().isNotEmpty);
+    expect(dir.listSync().length, 1);
+    await tester.enterText(find.byType(TextField), password);
+    await tap('恢复到空暂存并核对');
+    await until(() => find.text('恢复暂存已核对').evaluate().isNotEmpty);
+    expect(find.text('净资产 ¥0.00'), findsOneWidget);
+    expect(
+      tester
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '准备候选账簿'))
+          .onPressed,
+      isNull,
+    );
+    expect(
+      await tester.runAsync(() => RestoreCandidate.locate(ledger)),
+      isNull,
+    );
+    expect(dir.listSync().length, 2);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await until(
+      () => !dir.existsSync() && find.text('选择本机归档').evaluate().isNotEmpty,
+    );
+    expect(find.text('恢复暂存已核对'), findsNothing);
+    copying = Completer<void>();
+    await tap('选择本机归档');
+    await until(dir.existsSync);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    copying.complete();
+    await until(
+      () => !dir.existsSync() && find.text('已清理本次恢复暂存。').evaluate().isNotEmpty,
+    );
+    expect(find.byType(TextField), findsNothing);
+    expect(
+      await tester.runAsync(() async => (await ledger.locate()).state),
+      InternalLedgerState.empty,
+    );
+  });
+
+  testWidgets('设备认证取消后续作同一候选，页面重建后重新解锁', (tester) async {
+    final root = Directory.systemTemp.createTempSync('rl_restore_candidate_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final cache = Directory('${root.path}/cache')..createSync();
+    final ledger = InternalLedger(root.path, const SystemProtection());
+    final (:cipher, :password) = _fixture();
+    final stage = 'archive-${'2' * 32}';
+    final input = Directory('${cache.path}/$stage');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(archivePicker, (_) async => true);
+    messenger.setMockMethodCallHandler(archiveInput, (_) async {
+      input.createSync();
+      File('${input.path}/source.rla').writeAsBytesSync(cipher);
+      return {'directory': cache.path, 'stage': stage};
+    });
+    String? owner;
+    Uint8List? key;
+    var supported = true;
+    var attempts = 0;
+    var reads = 0;
+    var cancellations = 0;
+    Completer<void>? delayRead;
+    messenger.setMockMethodCallHandler(SystemProtection.channel, (call) async {
+      if (call.method == 'capabilities') return {'supported': supported};
+      if (call.method == 'internalLedgerStorage') return root.path;
+      if (call.method == 'cancel') {
+        cancellations++;
+        return null;
+      }
+      final id = '${call.arguments['run']}.${call.arguments['generation']}';
+      expect(id, owner ??= id);
+      if (call.method == 'createRestoreCandidate') {
+        if (attempts++ == 0) throw PlatformException(code: 'user_cancelled');
+        key = Uint8List.fromList(call.arguments['secret'] as Uint8List);
+        return {'created': true};
+      }
+      expect(call.method, 'read');
+      reads++;
+      final secret = key;
+      if (secret == null) {
+        throw PlatformException(
+          code: attempts == 0 ? 'item_missing' : 'material_missing',
+        );
+      }
+      await delayRead?.future;
+      return secret;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(archivePicker, null);
+      messenger.setMockMethodCallHandler(archiveInput, null);
+      messenger.setMockMethodCallHandler(SystemProtection.channel, null);
+      key?.fillRange(0, 32, 0);
+    });
+    Future<void> openPage() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RestorePage(ledger: ledger, protectionAvailable: true),
+        ),
+      );
+      await _until(
+        tester,
+        () => find.byType(LinearProgressIndicator).evaluate().isEmpty,
+      );
+    }
+
+    await openPage();
+    await _tap(tester, '选择本机归档');
+    await _until(tester, () => find.byType(TextField).evaluate().isNotEmpty);
+    await tester.enterText(find.byType(TextField), password);
+    await _tap(tester, '恢复到空暂存并核对');
+    await _until(tester, () => find.text('恢复暂存已核对').evaluate().isNotEmpty);
+    await tester.enterText(find.byType(TextField), password);
+    await _tap(tester, '准备候选账簿');
+    await _until(
+      tester,
+      () => find.textContaining('已停止设备认证').evaluate().isNotEmpty,
+    );
+    final pending = (await tester.runAsync(
+      () => RestoreCandidate.locate(ledger),
+    ))!;
+    expect(pending.ready, isFalse);
+    expect(pending.canProvision, isTrue);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
+
+    await tester.enterText(find.byType(TextField), password);
+    await _tap(tester, '继续准备候选账簿');
+    await _until(tester, () => find.text('候选账簿已解锁并核对').evaluate().isNotEmpty);
+    expect(find.text('新发送队列为空。原活动账簿仍保留。'), findsOneWidget);
+    expect(input.existsSync(), isFalse);
+    final ready = (await tester.runAsync(
+      () => RestoreCandidate.locate(ledger),
+    ))!;
+    expect(ready.id, pending.id);
+    expect(ready.generation, pending.generation);
+    expect(ready.ready, isTrue);
+    expect(
+      await tester.runAsync(() async => (await ledger.locate()).state),
+      InternalLedgerState.empty,
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    await openPage();
+    expect(find.text('候选编号 ${ready.id.substring(0, 12)}'), findsOneWidget);
+    expect(find.text('选择本机归档'), findsOneWidget);
+    expect(find.text('候选账簿已解锁并核对'), findsNothing);
+    supported = false;
+    await _tap(tester, '解锁候选账簿');
+    await _until(
+      tester,
+      () => find.textContaining('无法准备或打开').evaluate().isNotEmpty,
+    );
+    supported = true;
+    delayRead = Completer<void>();
+    await _tap(tester, '解锁候选账簿');
+    await _until(tester, () => find.text('停止等待').evaluate().isNotEmpty);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    delayRead.complete();
+    delayRead = null;
+    await _until(
+      tester,
+      () => find.byType(LinearProgressIndicator).evaluate().isEmpty,
+    );
+    expect(cancellations, 1);
+    expect(find.text('候选账簿已解锁并核对'), findsNothing);
+    await _tap(tester, '解锁候选账簿');
+    await _until(tester, () => find.text('候选账簿已解锁并核对').evaluate().isNotEmpty);
+    expect(find.text('净资产 ¥0.00'), findsOneWidget);
+    expect(attempts, 2);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(const InternalLedgerApp());
+    await _until(tester, () => find.text('从加密归档恢复').evaluate().isNotEmpty);
+    await _tap(tester, '从加密归档恢复');
+    await _until(tester, () => find.text('解锁候选账簿').evaluate().isNotEmpty);
+    await _tap(tester, '解锁候选账簿');
+    await _until(tester, () => find.text('核对并切换活动账簿').evaluate().isNotEmpty);
+    await _tap(tester, '核对并切换活动账簿');
+    await _until(tester, () => find.text('核对切换内容').evaluate().isNotEmpty);
+    await _tap(tester, '核对切换内容');
+    await _until(tester, () => find.text('确认切换活动账簿').evaluate().isNotEmpty);
+    expect(find.text('原活动槽为空。'), findsOneWidget);
+    await _tap(tester, '取消切换');
+    expect(
+      await tester.runAsync(() async => (await ledger.locate()).state),
+      InternalLedgerState.empty,
+    );
+    await _tap(tester, '核对切换内容');
+    await _until(tester, () => find.text('确认切换活动账簿').evaluate().isNotEmpty);
+    await _tap(tester, '确认切换活动账簿');
+    await _until(tester, () => find.text('解锁活动账簿').evaluate().isNotEmpty);
+    final selected = (await tester.runAsync(ledger.locate))!;
+    expect(selected.state, InternalLedgerState.selectedRestore);
+    expect(selected.selection!.candidate, ready.id);
+    expect(find.text('已解锁并核对活动账簿'), findsNothing);
+    // 切换成功时会替换路由，转场结束后返回按钮才唯一。
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await _until(tester, () => find.text('打开恢复后的活动账簿').evaluate().isNotEmpty);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(const InternalLedgerApp());
+    await _until(tester, () => find.text('打开恢复后的活动账簿').evaluate().isNotEmpty);
+    expect(find.text('创建账簿'), findsNothing);
+    await _tap(tester, '打开恢复后的活动账簿');
+    await _until(tester, () => find.text('解锁活动账簿').evaluate().isNotEmpty);
+    await _tap(tester, '解锁活动账簿');
+    await _until(tester, () => find.text('已解锁并核对活动账簿').evaluate().isNotEmpty);
+    expect(find.text('净资产 ¥0.00'), findsOneWidget);
+    expect(find.text('候选编号 ${ready.id.substring(0, 12)}'), findsOneWidget);
+
+    final beforeSave = reads;
+    await _tap(tester, '新建账户');
+    Future<void> fill(String label, String value) async {
+      final field = find.widgetWithText(TextField, label);
+      await tester.ensureVisible(field);
+      await tester.enterText(field, value);
+    }
+
+    await fill('账户名称', '合成现金');
+    await fill('期初金额（CNY）', '12.34');
+    await fill('生效日期（YYYY-MM-DD）', '2026-11-01');
+    expect(find.widgetWithText(TextField, '保存用本地口令'), findsNothing);
+    await _tap(tester, '保存到本机');
+    await _until(tester, () => find.text('已保存到本机').evaluate().isNotEmpty);
+    expect(reads, beforeSave + 1);
+    expect(find.text('合成现金 · 现金 · ¥12.34'), findsOneWidget);
+
+    await _tap(tester, '查看月汇总');
+    await fill('业务月份（YYYY-MM）', '2026-11');
+    await _tap(tester, '读取月汇总');
+    await _until(tester, () => find.text('2026-11 月汇总').evaluate().isNotEmpty);
+    expect(reads, beforeSave + 2);
+    await _tap(tester, '返回账簿');
+
+    const download = MethodChannel('radishledger/internal/archive');
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(download, (call) async {
+      calls.add(call.method);
+      if (call.method == 'prepare') {
+        expect(call.arguments['name'], '合成再次归档.rla');
+        final stage = '${root.path}/${call.arguments['stage']}';
+        final cipher = File('$stage/sealed').readAsBytesSync();
+        expect(cipher.sublist(10, 12), [0, 2]);
+        File('$stage/readback').writeAsBytesSync(cipher);
+      }
+      if (call.method == 'publish') return '合成再次归档.rla';
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(download, null));
+    await _tap(tester, '新建加密归档');
+    expect(find.widgetWithText(TextField, '归档用本地口令'), findsNothing);
+    await fill('新文件名', '合成再次归档');
+    await fill('独立归档口令', 'public synthetic second generation');
+    await fill('确认归档口令', 'public synthetic second generation');
+    await _tap(tester, '保存新归档');
+    await _until(
+      tester,
+      () => find.textContaining('已回读认证并保存').evaluate().isNotEmpty,
+    );
+    expect(reads, beforeSave + 3);
+    expect(calls, ['prepare', 'publish']);
+  });
+}

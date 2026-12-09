@@ -30,9 +30,16 @@ pub(crate) mod snapshot_store;
 #[path = "restore_store.rs"]
 pub(crate) mod restore_store;
 
+#[path = "store_local.rs"]
+pub(crate) mod local_ledger;
+
 pub struct DbKey(Zeroizing<[u8; 32]>);
 
 impl DbKey {
+    pub(crate) fn into_secret(self) -> Zeroizing<[u8; 32]> {
+        self.0
+    }
+
     pub(crate) fn from_secret(bytes: &[u8]) -> Result<Self> {
         Ok(Self(crate::crypto::secret(bytes)?))
     }
@@ -73,6 +80,18 @@ fn read_cipher_version(connection: &Connection) -> Result<String> {
 pub struct Store {
     connection: Connection,
 }
+
+const LEDGER_SCHEMA: &str = "
+    CREATE TABLE accounts (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE categories (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE revisions (id TEXT PRIMARY KEY, event_id TEXT NOT NULL, predecessor TEXT, payload TEXT);
+    CREATE TABLE selected (event_id TEXT PRIMARY KEY, revision_id TEXT NOT NULL REFERENCES revisions(id));
+    CREATE TABLE outbox (operation_id TEXT PRIMARY KEY, intent TEXT NOT NULL, revision_id TEXT NOT NULL REFERENCES revisions(id));
+    CREATE TABLE candidates (revision_id TEXT PRIMARY KEY REFERENCES revisions(id), event_id TEXT NOT NULL);
+    CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id = 1), sequence INTEGER NOT NULL CHECK(typeof(sequence)='integer' AND sequence >= 0));
+    INSERT INTO metadata VALUES (1, 0);";
+
+const BOOTSTRAP_SCHEMA: &str = "CREATE TABLE bootstrap_identity (id INTEGER PRIMARY KEY CHECK(id=1), vault TEXT NOT NULL, device TEXT NOT NULL); CREATE TABLE bootstrap_fixture (id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL);";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -133,20 +152,15 @@ impl Store {
                 .map_err(|_| CoreError::new("permissions_failed", "账库文件权限设置失败"))?;
         }
         drop(file);
-        let store = Self::connect(path, key, false)?;
-        store.connection.execute_batch(
-            "BEGIN IMMEDIATE;
-            CREATE TABLE accounts (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE categories (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE revisions (id TEXT PRIMARY KEY, event_id TEXT NOT NULL, predecessor TEXT, payload TEXT);
-            CREATE TABLE selected (event_id TEXT PRIMARY KEY, revision_id TEXT NOT NULL REFERENCES revisions(id));
-            CREATE TABLE outbox (operation_id TEXT PRIMARY KEY, intent TEXT NOT NULL, revision_id TEXT NOT NULL REFERENCES revisions(id));
-            CREATE TABLE candidates (revision_id TEXT PRIMARY KEY REFERENCES revisions(id), event_id TEXT NOT NULL);
-            CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id = 1), sequence INTEGER NOT NULL CHECK(typeof(sequence)='integer' AND sequence >= 0));
-            INSERT INTO metadata VALUES (1, 0);
-            PRAGMA user_version=1;
-            COMMIT;"
-        ).map_err(db_error)?;
+        let mut store = Self::connect(path, key, false)?;
+        let tx = store
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        tx.execute_batch(LEDGER_SCHEMA).map_err(db_error)?;
+        tx.pragma_update(None, "user_version", 1)
+            .map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
         Ok(store)
     }
 
@@ -163,14 +177,17 @@ impl Store {
             return Err(CoreError::new("missing_database", "原账库文件不存在"));
         }
         let store = Self::connect(path, key, readonly)?;
-        let version: i64 = store
-            .connection
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(db_error)?;
+        let version = store.schema_version()?;
         if !matches!(version, 1..=3) {
             return Err(CoreError::new("unsupported_schema", "实验账库版本不兼容"));
         }
         Ok(store)
+    }
+
+    pub(crate) fn schema_version(&self) -> Result<i64> {
+        self.connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(db_error)
     }
 
     fn connect(path: &Path, key: &DbKey, readonly: bool) -> Result<Self> {
@@ -209,18 +226,26 @@ impl Store {
 
     pub(crate) fn bind_bootstrap(&self, vault: &str, device: &str) -> Result<()> {
         let tx = self.connection.unchecked_transaction().map_err(db_error)?;
-        tx.execute_batch("CREATE TABLE bootstrap_identity (id INTEGER PRIMARY KEY CHECK(id=1), vault TEXT NOT NULL, device TEXT NOT NULL); CREATE TABLE bootstrap_fixture (id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL);").map_err(db_error)?;
+        Self::insert_bootstrap(&tx, vault, device)?;
+        tx.commit().map_err(db_error)
+    }
+
+    fn insert_bootstrap(tx: &Transaction<'_>, vault: &str, device: &str) -> Result<()> {
+        tx.execute_batch(BOOTSTRAP_SCHEMA).map_err(db_error)?;
         tx.execute(
             "INSERT INTO bootstrap_identity VALUES (1, ?1, ?2)",
             params![vault, device],
         )
         .map_err(db_error)?;
-        tx.commit().map_err(db_error)
+        Ok(())
     }
 
     pub(crate) fn verify_bootstrap(&self, vault: &str, device: &str) -> Result<()> {
-        let identity: (String, String) = self
-            .connection
+        Self::verify_bootstrap_on(&self.connection, vault, device)
+    }
+
+    fn verify_bootstrap_on(connection: &Connection, vault: &str, device: &str) -> Result<()> {
+        let identity: (String, String) = connection
             .query_row(
                 "SELECT vault, device FROM bootstrap_identity WHERE id=1",
                 [],
@@ -402,39 +427,15 @@ impl Store {
     }
 
     pub fn add_account(&mut self, id: &str, kind: &str, name: &str) -> Result<()> {
-        valid_id(id)?;
-        if !matches!(kind, "cash" | "bank" | "wallet" | "credit_card") || name.len() > 256 {
-            return Err(CoreError::new("invalid_account", "账户类型或名称无效"));
-        }
-        self.connection
-            .execute(
-                "INSERT INTO accounts(id,kind,name) VALUES (?1,?2,?3)",
-                params![id, kind, name],
-            )
-            .map_err(db_error)?;
-        Ok(())
+        insert_account(&self.connection, id, kind, name)
     }
 
     pub fn add_category(&mut self, id: &str, kind: &str, name: &str) -> Result<()> {
-        valid_id(id)?;
-        if !matches!(kind, "income" | "expense") || name.len() > 256 {
-            return Err(CoreError::new("invalid_category", "分类类型或名称无效"));
-        }
-        self.connection
-            .execute(
-                "INSERT INTO categories(id,kind,name) VALUES (?1,?2,?3)",
-                params![id, kind, name],
-            )
-            .map_err(db_error)?;
-        Ok(())
+        insert_category(&self.connection, id, kind, name)
     }
 
     pub fn sequence(&self) -> Result<i64> {
-        self.connection
-            .query_row("SELECT sequence FROM metadata WHERE id=1", [], |row| {
-                row.get(0)
-            })
-            .map_err(db_error)
+        read_sequence(&self.connection)
     }
 
     pub fn outbox_count(&self) -> Result<usize> {
@@ -671,6 +672,42 @@ impl Store {
     }
 }
 
+fn insert_account(connection: &Connection, id: &str, kind: &str, name: &str) -> Result<()> {
+    valid_id(id)?;
+    if !matches!(kind, "cash" | "bank" | "wallet" | "credit_card") || name.len() > 256 {
+        return Err(CoreError::new("invalid_account", "账户类型或名称无效"));
+    }
+    connection
+        .execute(
+            "INSERT INTO accounts(id,kind,name) VALUES (?1,?2,?3)",
+            params![id, kind, name],
+        )
+        .map_err(db_error)?;
+    Ok(())
+}
+
+fn insert_category(connection: &Connection, id: &str, kind: &str, name: &str) -> Result<()> {
+    valid_id(id)?;
+    if !matches!(kind, "income" | "expense") || name.len() > 256 {
+        return Err(CoreError::new("invalid_category", "分类类型或名称无效"));
+    }
+    connection
+        .execute(
+            "INSERT INTO categories(id,kind,name) VALUES (?1,?2,?3)",
+            params![id, kind, name],
+        )
+        .map_err(db_error)?;
+    Ok(())
+}
+
+fn read_sequence(connection: &Connection) -> Result<i64> {
+    connection
+        .query_row("SELECT sequence FROM metadata WHERE id=1", [], |row| {
+            row.get(0)
+        })
+        .map_err(db_error)
+}
+
 fn read_snapshot(connection: &Connection, months: &[String]) -> Result<Snapshot> {
     let ids = |sql: &str| -> Result<Vec<String>> {
         connection
@@ -792,7 +829,9 @@ fn validate_note_schema(tx: &Transaction<'_>, event: &Event) -> Result<()> {
     let version: i64 = tx
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(db_error)?;
-    if !event.note.is_empty() && !matches!(version, 2 | 3) {
+    let supports_notes = matches!(version, 2 | 3);
+    let supports_notes = supports_notes || snapshot_store::materialized::supports_version(version);
+    if !event.note.is_empty() && !supports_notes {
         return Err(CoreError::new(
             "unsupported_schema",
             "备注写入需要 v2 或 v3 导入实验库，原库未升级",
@@ -810,6 +849,7 @@ fn apply_write(
     for id in [&write.operation_id, &write.event_id, &write.revision_id] {
         valid_id(id)?;
     }
+    snapshot_store::materialized::check_new_write(tx, write)?;
     let intent = serde_json::to_string(write)
         .map_err(|_| CoreError::new("encoding_error", "账务意图无法编码"))?;
     let prior: Option<String> = tx

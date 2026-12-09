@@ -2,13 +2,27 @@
 pub use crate::bootstrap_files::{FaultFile, FaultStage, FileFault};
 use crate::bootstrap_files::{Files, identity, io_error};
 use crate::crypto::{self, Envelope, Profile, Secret};
-use crate::store::{DbKey, Store};
+use crate::csv_import::{self, mobile as csv};
+pub use crate::store::local_ledger::LedgerCommand;
+use crate::store::{DbKey, Store, local_ledger::BookView};
 use crate::{CoreError, Result, random_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
+
+#[path = "bootstrap_archive.rs"]
+mod archive;
+#[path = "bootstrap_restore_candidate.rs"]
+mod restore_candidate;
+#[path = "bootstrap_restore_selection.rs"]
+mod restore_selection;
+#[path = "bootstrap_selected_ledger.rs"]
+mod selected_ledger;
+
+const SAVE_ATTEMPT: &str = "save-attempt.json";
+pub const MAX_INPUT_BYTES: usize = csv_import::MAX_INPUT_BYTES + csv::import::MAX_PLAN_BYTES + 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,6 +62,14 @@ pub enum Point {
     ProtectionPrepared,
     ProtectionPublished,
     FixtureSaved,
+    LocalSavePrepared,
+    LocalSaveCommitted,
+    CsvUpgradePrepared,
+    CsvUpgradeCommitted,
+    RestoreSwitchPending,
+    RestoreSwitchPublished,
+    SelectedSavePrepared,
+    SelectedSaveCommitted,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +83,10 @@ pub struct Request {
     pub pause_at: Option<Point>,
     #[serde(default)]
     pub file_fault: Option<FileFault>,
+    #[serde(default)]
+    pub expected_identity: Option<(String, String)>,
+    #[serde(default)]
+    pub include_ledger: bool,
 }
 
 #[derive(Deserialize)]
@@ -68,14 +94,124 @@ pub struct Request {
 pub enum Action {
     NewRecovery,
     Create,
-    Resume { unlock: Unlock },
+    Resume {
+        unlock: Unlock,
+    },
     Confirm,
     ReissueRecovery,
-    Seed { unlock: Unlock },
-    Inspect { unlock: Unlock },
-    Replay { unlock: Unlock },
-    PrepareProtection { unlock: Unlock },
-    CommitProtection { generation: String },
+    Seed {
+        unlock: Unlock,
+    },
+    Inspect {
+        unlock: Unlock,
+    },
+    ReadEntries {
+        unlock: Unlock,
+        index: u32,
+        sequence: i64,
+    },
+    ReadMonth {
+        unlock: Unlock,
+        month: String,
+        sequence: i64,
+    },
+    CsvInputLimits,
+    InspectCsvInput {
+        has_header: bool,
+        fields: Option<Vec<csv_import::Field>>,
+    },
+    CsvReferences {
+        unlock: Unlock,
+    },
+    PreviewCsv {
+        unlock: Unlock,
+        preview: csv::Request,
+    },
+    CsvImport {
+        unlock: Unlock,
+        operation: csv::import::Operation,
+    },
+    UpgradeCsvStorage {
+        unlock: Unlock,
+        input_directory: Option<PathBuf>,
+        stage: String,
+        archive_bytes: usize,
+    },
+    PrepareArchive {
+        unlock: Unlock,
+        stage: String,
+        archive_bytes: usize,
+    },
+    RestoreInputLimits,
+    PrepareRestore {
+        stage: String,
+    },
+    InspectRestore {
+        stage: String,
+        ticket: crate::restore_stage::Ticket,
+    },
+    DiscardRestore {
+        stage: String,
+        ticket: crate::restore_stage::Ticket,
+    },
+    LocateRestoreCandidate,
+    RegisterRestoreCandidate {
+        input_directory: PathBuf,
+        stage: String,
+        ticket: crate::restore_stage::Ticket,
+    },
+    NewRestoreProtection {
+        candidate: String,
+    },
+    PrepareRestoreCandidate {
+        candidate: String,
+        input_directory: PathBuf,
+        stage: String,
+        ticket: crate::restore_stage::Ticket,
+    },
+    ReopenRestoreCandidate {
+        candidate: String,
+    },
+    PreviewRestoreSwitch {
+        candidate: String,
+        original_unlock: Option<Unlock>,
+    },
+    ConfirmRestoreSwitch {
+        candidate: String,
+        original_unlock: Option<Unlock>,
+        confirmation: restore_selection::Confirmation,
+    },
+    OpenSelectedRestore {
+        candidate: String,
+        selection: String,
+    },
+    SelectedLedger {
+        candidate: String,
+        selection: String,
+        operation: selected_ledger::Operation,
+    },
+    ResolveOriginalRestoreSwitch {
+        selection: String,
+        original_unlock: Option<Unlock>,
+    },
+    VerifyArchive {
+        stage: String,
+        digest: [u8; 32],
+    },
+    SaveLocal {
+        unlock: Unlock,
+        command: LedgerCommand,
+    },
+    Replay {
+        unlock: Unlock,
+    },
+    PrepareProtection {
+        unlock: Unlock,
+    },
+    CommitProtection {
+        generation: String,
+    },
+    Locate,
     Status,
     Cleanup,
 }
@@ -253,6 +389,114 @@ impl Bootstrap {
             "activeProtection":active_generation(files)?,"pid":std::process::id()}),
         )
     }
+
+    fn local_report(&self, ready: bool, book: Option<BookView>, last_save: Option<bool>) -> Value {
+        json!({"vault":self.vault,"device":self.device,"ready":ready,"book":book,
+            "lastSaveCommitted":last_save,"pid":std::process::id()})
+    }
+
+    fn inspect_local(&self, files: &Files, root: &Secret) -> Result<Value> {
+        let ready = self.ready(files, root)?;
+        let store = self.open(files, root, false)?;
+        if !ready {
+            return Ok(self.local_report(false, None, None));
+        }
+        let read_only = Self::check_local_fixture(&store)?;
+        let last_save = self.last_local_save(files, root, &store)?;
+        let mut report = self.local_report(true, Some(store.local_book()?), last_save);
+        report["fixtureComplete"] = json!(read_only);
+        let (schema, target) = store.local_csv_storage()?;
+        report["schemaVersion"] = json!(schema);
+        report["csvTargetId"] = json!(target);
+        Ok(report)
+    }
+
+    fn last_local_save(&self, files: &Files, root: &Secret, store: &Store) -> Result<Option<bool>> {
+        if !files.exists(SAVE_ATTEMPT)? {
+            return Ok(None);
+        }
+        let key = self.local_save_key(root)?;
+        let envelope = decode(&files.read(SAVE_ATTEMPT)?)?;
+        let receipt = crypto::unseal(key.as_ref(), &envelope, &self.aad("local-save", ""))?;
+        store.local_save_committed(*receipt).map(Some)
+    }
+
+    fn open_local_query(&self, files: &Files, root: &Secret) -> Result<Store> {
+        if !self.ready(files, root)? {
+            return Err(CoreError::new(
+                "recovery_unconfirmed",
+                "先确认恢复材料，再查询账簿",
+            ));
+        }
+        let store = self.open(files, root, false)?;
+        Self::check_local_fixture(&store)?;
+        Ok(store)
+    }
+
+    fn check_local_fixture(store: &Store) -> Result<bool> {
+        // 诊断账库通过原有全量核对后仍可查看，用户路径不改写固定证据。
+        let fixture_digest = store.fixture_digest()?;
+        if let Some(expected) = &fixture_digest
+            && &store.content_digest()? != expected
+        {
+            return Err(CoreError::new("fixture_mismatch", "固定合成账库与基线不符"));
+        }
+        Ok(fixture_digest.is_some())
+    }
+
+    fn local_save_key(&self, root: &Secret) -> Result<Secret> {
+        crypto::derive(root.as_ref(), &self.salt, b"radishledger/m0c/v1/local-save")
+    }
+
+    fn save_local(
+        &self,
+        files: &Files,
+        root: &Secret,
+        command: LedgerCommand,
+        pause_at: Option<Point>,
+    ) -> Result<Reply> {
+        if !self.ready(files, root)? {
+            return Err(CoreError::new(
+                "recovery_unconfirmed",
+                "先确认恢复材料，再保存到本机",
+            ));
+        }
+        if self.open(files, root, false)?.fixture_digest()?.is_some() {
+            return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
+        }
+        let key = self.local_save_key(root)?;
+        let mut store = self.open(files, root, true)?;
+        let book = store
+            .save_local(command, |attempt| {
+                let envelope =
+                    crypto::seal(key.as_ref(), &attempt.encode(), &self.aad("local-save", ""))?;
+                files.publish(
+                    SAVE_ATTEMPT,
+                    &encode(&envelope)?,
+                    files.exists(SAVE_ATTEMPT)?,
+                )?;
+                point(files, Point::LocalSavePrepared, pause_at)
+            })
+            .map_err(local_save_error)?;
+        point(files, Point::LocalSaveCommitted, pause_at)
+            .map_err(|_| CoreError::new("local_save_uncertain", "重新解锁后核对上次保存"))?;
+        Ok(Reply::public(self.local_report(
+            true,
+            Some(book),
+            Some(true),
+        )))
+    }
+}
+
+fn local_save_error(mut error: CoreError) -> CoreError {
+    if matches!(
+        error.code,
+        "storage_error" | "bootstrap_publish_uncertain" | "fault_timeout"
+    ) {
+        error.code = "local_save_uncertain";
+        error.message = "保存结果未定，重新解锁后核对上次保存";
+    }
+    error
 }
 
 fn active_generation(files: &Files) -> Result<Option<String>> {
@@ -273,6 +517,10 @@ fn point(files: &Files, actual: Point, requested: Option<Point>) -> Result<()> {
         &encode(&json!({"point":actual,"pid":std::process::id()}))?,
         true,
     )?;
+    wait_for_interruption()
+}
+
+fn wait_for_interruption() -> Result<()> {
     // 仅 M0 合成强杀入口。失败也有有界退出，不留无限后台工作。
     let deadline = Instant::now() + Duration::from_secs(45);
     while Instant::now() < deadline {
@@ -363,17 +611,193 @@ fn create(request: &Request, input: &[u8]) -> Result<Reply> {
     files.publish("bootstrap.json", &encode(&b)?, false)?;
     point(&files, Point::EnvelopesSaved, request.pause_at)?;
     initialize_database(&files, &b, &root, request.pause_at)?;
-    Ok(Reply::public(b.inspect(&files, &root)?))
+    let report = if request.include_ledger {
+        b.inspect_local(&files, &root)?
+    } else {
+        b.inspect(&files, &root)?
+    };
+    Ok(Reply::public(report))
+}
+
+fn locate(request: &Request) -> Result<Reply> {
+    let Some(files) = Files::locate(&request.directory, &request.run)? else {
+        return Ok(Reply::public(json!({"state":"empty"})));
+    };
+    // 目录存在时，缺失封装或已经登记过的库一律停止。状态只供导航，解锁仍需认证。
+    let bootstrap = Bootstrap::load(&files)?;
+    let database_started = files.exists("database-started")?;
+    let database_exists = files.exists("ledger.db")?;
+    if database_started && !database_exists {
+        return Err(CoreError::new(
+            "missing_database",
+            "登记过的原账库不存在，材料保留",
+        ));
+    }
+    if !database_started && (database_exists || files.exists("ready.json")?) {
+        return Err(CoreError::new(
+            "unexpected_database",
+            "账库登记与文件不一致，材料保留",
+        ));
+    }
+    Ok(Reply::public(json!({
+        "state": if database_started { "registered" } else { "initializing" },
+        "vault": bootstrap.vault,
+        "device": bootstrap.device,
+    })))
 }
 
 pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
     if request.abi != 1 {
         return Err(CoreError::new("abi_mismatch", "bootstrap 实验 ABI 不兼容"));
     }
-    if input.len() > 1104 {
-        return Err(CoreError::new("invalid_argument", "秘密输入超过允许长度"));
+    let limit = match request.action {
+        Action::InspectCsvInput { .. } => csv_import::MAX_INPUT_BYTES,
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        Action::SelectedLedger {
+            operation:
+                selected_ledger::Operation::CsvImport {
+                    operation:
+                        csv::import::Operation::Review { .. } | csv::import::Operation::Register { .. },
+                },
+            ..
+        } => MAX_INPUT_BYTES,
+        Action::CsvImport {
+            operation:
+                csv::import::Operation::Review { .. } | csv::import::Operation::Register { .. },
+            ..
+        }
+        | Action::PreviewCsv { .. }
+        | Action::SelectedLedger {
+            operation: selected_ledger::Operation::PreviewCsv { .. },
+            ..
+        } => MAX_INPUT_BYTES,
+        _ => 1104,
+    };
+    if input.len() > limit {
+        return Err(CoreError::new("invalid_argument", "输入超过该操作允许长度"));
     }
     identity(&request.run)?;
+    match &request.action {
+        Action::CsvInputLimits => {
+            return Ok(Reply::public(
+                json!({"maxBytes":csv_import::MAX_INPUT_BYTES}),
+            ));
+        }
+        Action::InspectCsvInput { has_header, fields } => {
+            return csv::shape(input, *has_header, fields.as_deref()).map(Reply::public);
+        }
+        Action::RestoreInputLimits => {
+            return Ok(Reply::public(json!({
+                "maxBytes": crate::archive_container::MAX_SEALED_BYTES,
+                "magic": crate::archive_container::MAGIC,
+            })));
+        }
+        Action::PrepareRestore { stage } => {
+            return archive::prepare_restore(&request.directory, stage, input);
+        }
+        Action::InspectRestore { stage, ticket } => {
+            return archive::inspect_restore(&request.directory, stage, ticket.clone(), input);
+        }
+        Action::DiscardRestore { stage, ticket } => {
+            return archive::discard_restore(&request.directory, stage, ticket.clone(), input);
+        }
+        Action::LocateRestoreCandidate => return restore_candidate::locate(&request.directory),
+        Action::RegisterRestoreCandidate {
+            input_directory,
+            stage,
+            ticket,
+        } => {
+            return restore_candidate::register(
+                &request.directory,
+                input_directory,
+                stage,
+                ticket.clone(),
+                input,
+            );
+        }
+        Action::NewRestoreProtection { candidate } => {
+            return restore_candidate::new_protection(&request.directory, candidate);
+        }
+        Action::PrepareRestoreCandidate {
+            candidate,
+            input_directory,
+            stage,
+            ticket,
+        } => {
+            return restore_candidate::prepare(
+                &request.directory,
+                candidate,
+                input_directory,
+                stage,
+                ticket.clone(),
+                input,
+            );
+        }
+        Action::ReopenRestoreCandidate { candidate } => {
+            return restore_candidate::reopen(&request.directory, candidate, input);
+        }
+        Action::PreviewRestoreSwitch {
+            candidate,
+            original_unlock,
+        } => {
+            return restore_selection::switch(&request, candidate, *original_unlock, None, input);
+        }
+        Action::ConfirmRestoreSwitch {
+            candidate,
+            original_unlock,
+            confirmation,
+        } => {
+            return restore_selection::switch(
+                &request,
+                candidate,
+                *original_unlock,
+                Some(confirmation),
+                input,
+            );
+        }
+        Action::OpenSelectedRestore {
+            candidate,
+            selection,
+        } => {
+            return restore_selection::open_selected(
+                &request.directory,
+                candidate,
+                selection,
+                input,
+            );
+        }
+        Action::ResolveOriginalRestoreSwitch {
+            selection,
+            original_unlock,
+        } => {
+            return restore_selection::resolve_original(
+                &request,
+                selection,
+                *original_unlock,
+                input,
+            );
+        }
+        _ => {}
+    }
+    if let Action::SelectedLedger {
+        candidate,
+        selection,
+        operation,
+    } = request.action
+    {
+        return selected_ledger::run(
+            &request.directory,
+            &candidate,
+            &selection,
+            operation,
+            input,
+            request.pause_at,
+        );
+    }
+    if let Action::VerifyArchive { stage, digest } = &request.action {
+        archive::verify(&request.directory, stage, *digest, input)?;
+        return Ok(Reply::public(json!({"verified":true})));
+    }
     if let Action::NewRecovery = request.action {
         let recovery = crypto::random::<32>()?;
         let text = crypto::recovery_text(recovery.as_ref())?;
@@ -382,6 +806,15 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
             text.as_bytes(),
         ));
     }
+    let _selection_gate = restore_candidate::Registry::lock(&request.directory)?;
+    let selection = restore_selection::load(&request.directory)?;
+    if let Action::Locate = request.action {
+        if let Some(report) = selection.location(&_selection_gate)? {
+            return Ok(report);
+        }
+        return locate(&request);
+    }
+    selection.require_original(&request.directory)?;
     if let Action::Create = request.action {
         return create(&request, input);
     }
@@ -392,6 +825,14 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         return Ok(Reply::public(json!({"cleaned":true})));
     }
     let mut b = Bootstrap::load(&files)?;
+    if let Some((vault, device)) = &request.expected_identity
+        && (&b.vault, &b.device) != (vault, device)
+    {
+        return Err(CoreError::new(
+            "selection_changed",
+            "账簿或设备身份已变化，操作停止",
+        ));
+    }
     if let Action::Status = request.action {
         return Ok(Reply::public(
             json!({"vault":b.vault,"device":b.device,"activeProtection":active_generation(&files)?,
@@ -404,6 +845,22 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         | Action::Seed { unlock }
         | Action::Replay { unlock }
         | Action::PrepareProtection { unlock } => unlock,
+        Action::PrepareArchive { unlock, .. }
+        | Action::UpgradeCsvStorage { unlock, .. }
+        | Action::SaveLocal { unlock, .. }
+        | Action::ReadEntries { unlock, .. }
+        | Action::ReadMonth { unlock, .. }
+        | Action::CsvImport { unlock, .. }
+        | Action::CsvReferences { unlock }
+        | Action::PreviewCsv { unlock, .. } => {
+            if request.expected_identity.is_none() || matches!(unlock, Unlock::System) {
+                return Err(CoreError::new(
+                    "invalid_action",
+                    "本地账簿操作需要原账簿身份及口令或恢复材料",
+                ));
+            }
+            unlock
+        }
         Action::Confirm => Unlock::Recovery,
         Action::ReissueRecovery => Unlock::Password,
         Action::CommitProtection { ref generation } => {
@@ -421,8 +878,92 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         }
         _ => return Err(CoreError::new("invalid_action", "实验动作不可用")),
     };
+    if let Action::UpgradeCsvStorage {
+        stage,
+        archive_bytes,
+        ..
+    }
+    | Action::PrepareArchive {
+        stage,
+        archive_bytes,
+        ..
+    } = &request.action
+    {
+        let (local, password) = archive::credentials(input, *archive_bytes)?;
+        let root = b.root(&files, unlock, local)?;
+        if let Action::UpgradeCsvStorage {
+            input_directory, ..
+        } = &request.action
+        {
+            let source = input_directory.as_deref().unwrap_or(&request.directory);
+            return archive::upgrade_from_backup(
+                source,
+                request.pause_at,
+                &b,
+                &files,
+                &root,
+                stage,
+                password,
+            );
+        }
+        let store = b.open_local_query(&files, &root)?;
+        let digest = archive::prepare(store, &request.directory, stage, password)?;
+        return Ok(Reply::public(
+            json!({"vault":b.vault,"device":b.device,"ready":true,"digest":digest}),
+        ));
+    }
+    if let Action::CsvImport { operation, .. } = &request.action {
+        let root = b.root(&files, unlock, operation.credential(input)?)?;
+        if !b.ready(&files, &root)? {
+            return Err(CoreError::new("recovery_unconfirmed", "请先确认恢复材料"));
+        }
+        let mut store = b.open(&files, &root, operation.writable())?;
+        if store.fixture_digest()?.is_some() {
+            return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
+        }
+        let mut report = operation.run(&mut store, input, None)?;
+        report["vault"] = json!(b.vault);
+        report["device"] = json!(b.device);
+        report["ready"] = json!(true);
+        return Ok(Reply::public(report));
+    }
+    if let Action::PreviewCsv { preview, .. } = &request.action {
+        let input = preview.split(input)?;
+        let root = b.root(&files, unlock, input.credential)?;
+        let store = b.open_local_query(&files, &root)?;
+        return Ok(Reply::public(json!({
+            "vault":b.vault,"device":b.device,"ready":true,"csvPreview":csv::preview(&store, input)?
+        })));
+    }
     let root = b.root(&files, unlock, input)?;
     match request.action {
+        Action::ReadEntries {
+            index, sequence, ..
+        } => {
+            let store = b.open_local_query(&files, &root)?;
+            let page = store.entry_page(index, sequence)?;
+            return Ok(Reply::public(
+                json!({"vault":b.vault,"device":b.device,"ready":true,"entryPage":page}),
+            ));
+        }
+        Action::ReadMonth {
+            month, sequence, ..
+        } => {
+            let store = b.open_local_query(&files, &root)?;
+            let summary = store.month_summary(month, sequence)?;
+            return Ok(Reply::public(
+                json!({"vault":b.vault,"device":b.device,"ready":true,"monthSummary":summary}),
+            ));
+        }
+        Action::CsvReferences { .. } => {
+            let store = b.open_local_query(&files, &root)?;
+            return Ok(Reply::public(json!({
+                "vault":b.vault,"device":b.device,"ready":true,"references":store.csv_references()?
+            })));
+        }
+        Action::SaveLocal { command, .. } => {
+            return b.save_local(&files, &root, command, request.pause_at);
+        }
         Action::Resume { .. } => initialize_database(&files, &b, &root, request.pause_at)?,
         Action::ReissueRecovery => {
             let store = b.open(&files, &root, false)?;
@@ -462,7 +1003,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
             }
             let mut store = b.open(&files, &root, true)?;
             if store.fixture_digest()?.is_none() {
-                if store.sequence()? != 0 {
+                if store.sequence()? != 0 || files.exists(SAVE_ATTEMPT)? {
                     return Err(CoreError::new(
                         "fixture_incomplete",
                         "合成样例写入中断，已有事实保留供核对",
@@ -505,5 +1046,10 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         Action::Inspect { .. } => {}
         _ => return Err(CoreError::new("invalid_action", "实验动作不可用")),
     }
-    Ok(Reply::public(b.inspect(&files, &root)?))
+    let report = if request.include_ledger {
+        b.inspect_local(&files, &root)?
+    } else {
+        b.inspect(&files, &root)?
+    };
+    Ok(Reply::public(report))
 }

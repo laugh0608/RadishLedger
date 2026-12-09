@@ -1,4 +1,4 @@
-//! M0-E 有界预览与持久任务候选；不是生产 CSV 格式或移动入口。
+//! M0-E 有界预览与持久任务候选。
 use crate::domain::{Event, EventKind, parse_yuan};
 use crate::store::Store;
 use crate::{CoreError, Result};
@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "csv_input.rs"]
 mod input;
+#[path = "csv_preview_mobile.rs"]
+pub(crate) mod mobile;
 #[cfg(test)]
 #[path = "csv_import_tests.rs"]
 mod tests;
@@ -18,6 +20,7 @@ mod tests;
 pub(crate) mod test_support;
 
 pub const PROFILE: &str = "m0-csv-preview-v1";
+pub const MAX_INPUT_BYTES: usize = input::MAX_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,19 +93,8 @@ pub struct Preview {
 
 impl Mapping {
     pub(crate) fn validate(&self) -> Result<()> {
-        if self.fields.is_empty() || self.fields.len() > input::MAX_COLUMNS {
-            return Err(CoreError::new("csv_mapping", "CSV 映射列数无效"));
-        }
-        let mut seen = BTreeSet::new();
-        for field in &self.fields {
-            if *field != Field::Ignore && !seen.insert(*field) {
-                return Err(CoreError::new("csv_mapping", "一个业务字段不能重复映射"));
-            }
-        }
-        if ![Field::Kind, Field::Amount, Field::Date, Field::Currency]
-            .iter()
-            .all(|f| seen.contains(f))
-            || self.source_namespace.is_empty()
+        validate_fields(&self.fields)?;
+        if self.source_namespace.is_empty()
             || self.source_namespace.len() > 128
             || !self
                 .source_namespace
@@ -183,6 +175,28 @@ impl Mapping {
     }
 }
 
+fn validate_fields(fields: &[Field]) -> Result<()> {
+    if fields.is_empty() || fields.len() > input::MAX_COLUMNS {
+        return Err(CoreError::new("csv_mapping", "CSV 映射列数无效"));
+    }
+    let mut seen = BTreeSet::new();
+    for field in fields {
+        if *field != Field::Ignore && !seen.insert(*field) {
+            return Err(CoreError::new("csv_mapping", "一个业务字段不能重复映射"));
+        }
+    }
+    if ![Field::Kind, Field::Amount, Field::Date, Field::Currency]
+        .iter()
+        .all(|field| seen.contains(field))
+    {
+        return Err(CoreError::new(
+            "csv_mapping",
+            "须映射类型、金额、日期及币种",
+        ));
+    }
+    Ok(())
+}
+
 pub fn preview(
     store: &Store,
     bytes: &[u8],
@@ -206,18 +220,33 @@ fn preview_checked(
 ) -> Result<Preview> {
     check_cancelled()?;
     mapping.validate()?;
-    let parsed = input::parse(bytes, mapping.has_header, check_cancelled)?;
-    if parsed
-        .records
-        .iter()
-        .any(|row| row.len() != mapping.fields.len())
-    {
+    let parsed = parse_input(
+        bytes,
+        mapping.has_header,
+        Some(&mapping.fields),
+        check_cancelled,
+    )?;
+    preview_parsed(store, bytes, mapping, parsed, check_cancelled)
+}
+
+fn parse_input(
+    bytes: &[u8],
+    has_header: bool,
+    fields: Option<&[Field]>,
+    check_cancelled: &mut impl FnMut() -> Result<()>,
+) -> Result<input::Input> {
+    if let Some(fields) = fields {
+        validate_fields(fields)?;
+    }
+    let parsed = input::parse(bytes, has_header, check_cancelled)?;
+    let width = fields.map_or(parsed.records[0].len(), <[Field]>::len);
+    if parsed.records.iter().any(|row| row.len() != width) {
         return Err(CoreError::new(
             "csv_columns",
             "CSV 记录列数与显式映射不一致",
         ));
     }
-    if mapping.has_header {
+    if has_header {
         let header = &parsed.records[0];
         let unique = header.iter().collect::<BTreeSet<_>>();
         if unique.len() != header.len() || header.iter().any(|h| h.trim().is_empty()) {
@@ -227,6 +256,16 @@ fn preview_checked(
             ));
         }
     }
+    Ok(parsed)
+}
+
+fn preview_parsed(
+    store: &Store,
+    bytes: &[u8],
+    mapping: &Mapping,
+    parsed: input::Input,
+    check_cancelled: &mut impl FnMut() -> Result<()>,
+) -> Result<Preview> {
     let mut rows = Vec::new();
     for (index, raw) in parsed
         .records
@@ -393,7 +432,8 @@ pub enum TaskState {
     Complete,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Task {
     pub id: String,
     pub target_id: String,
@@ -405,7 +445,8 @@ pub struct Task {
     pub skipped: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Batch {
     pub first_record: usize,
     pub last_record: usize,

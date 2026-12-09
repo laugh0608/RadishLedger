@@ -12,7 +12,10 @@ pub struct BootstrapReply {
 pub fn run_bootstrap(request_json: String, secret: Vec<u8>) -> BootstrapReply {
     let secret = zeroize::Zeroizing::new(secret);
     let result = std::panic::catch_unwind(|| {
-        if request_json.is_empty() || request_json.len() > 4096 || secret.len() > 1104 {
+        if request_json.is_empty()
+            || request_json.len() > 4096
+            || secret.len() > radishledger_core::bootstrap::MAX_INPUT_BYTES
+        {
             return Err(radishledger_core::CoreError::new(
                 "invalid_argument",
                 "bootstrap 请求长度无效",

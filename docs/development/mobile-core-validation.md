@@ -2,6 +2,12 @@
 
 本篇将[架构](../architecture.md)与[威胁模型](../privacy-threat-model.md)落实为 M0-B / M0-C 的验证要求。账务共同输入见[合成样例](../validation/accounting-cases.md)，UX 结果见[移动端规格](../design/mobile-experience.md)。这里定义动作和证据，不记录一套独立的当前进度；实际结果与下一步统一进入[当前状态](../status/current.md)和月度 devlog。
 
+## 阶段准入与证据适用范围
+
+按 [ADR 0004](../adr/0004-internal-development-and-platform-exits.md)，本矩阵的动作、失败判据和双端证据要求保持；改变的是关闭时点，不是验证强度。M0-B/C 全部通过仍需双端证据，Android 相应风险在 M1 正式退出前关闭，iOS 相应风险在 M2 双端准入前关闭；不能整列 N/A 或用模拟器替代真机。
+
+在共同账务、现有加密核心、错误保全、重启/恢复证据完成准入核对并选定单一内部桥接后，可先开展合成数据下的受限本地流程。内部候选选择不冻结生产 ABI 或支持矩阵，另一候选/已有失败证据保留，不要求所有新业务双线实施。未通过平台认证时阻断对应路径，不用测试替身制造产品解锁成功。内部准入、内部流程、正式 M1/M2 结果分别报告，准入状态仅见[current](../status/current.md)。
+
 ## 1. 验证目标与执行条件
 
 最小纵向目标是：Flutter 发起调用 → Rust 校验 → 加密本机事务保存事实与 outbox → 返回明确本机结果 → 核心查询余额 / 月报 → 锁定和重新解锁后读取同一事实。使用合成账户与共同案例，不为接入实验铺完整页面或接入 Go 服务。
@@ -45,7 +51,9 @@
 
 桥接比较只需要支撑上述边界的最小接口：初始化 / 打开合成账库、保存、查询、锁定 / 关闭和结果核对。两个候选共用 Rust 领域代码与样例，不各写一套核心，不提前规定最终函数名、完整 DTO 或目录层级。选型结论说明安全边界、生成与调试成本、release 体积 / 构建复现和维护取舍，经 ADR 固定采用方式。
 
-M0-B 的阶段退出需两端真机 release 核心调用、B 项相关边界与依赖许可证据；某候选被实测排除可记录原因，不要求继续发展两套 bridge。用于加密 / 密钥的接口要能承接 C 项，不能把临时明文库当作可进入 M1 的存储基线。
+[内部账簿复现入口](mobile-core-prototype.md#8-android-内部账簿的创建与重开)覆盖 B06、B07、B09 和 B10 的部分动作。Rust 子进程核对录入、编辑和删除在事务提交前后中断的结果及原操作重放。Android 模拟器正常 release 验证了保存后强停、在新进程解锁并核对流水和余额。B08 的普通收支已有跨月编辑与删除证据，宿主另行核对过期修订和冲突候选拒绝。整笔转账和 C09 的真机锁定与敏感预览仍各按原案例验收。[编辑](mobile-core-prototype.md#82-普通收支的日期与金额编辑) · [删除](mobile-core-prototype.md#83-普通收支删除)
+
+M0-B 整体完成仍需两端真机 release 核心调用、B 项相关边界与依赖许可证据；按阶段分期关闭，Android 部分在 M1 正式退出前、iOS 部分在 M2 双端准入前满足。它不再是内部开发的全量前置；某候选被实测排除可记录原因，不要求继续发展两套 bridge。用于加密 / 密钥的接口要能承接 C 项，不能把临时明文库当作可进入 M1 的存储基线。
 
 ## 3. M0-C：加密与系统密钥
 
@@ -74,7 +82,7 @@ B07 / B09 与 C02 的原生补充入口见[DB pager 与临时文件观测](mobil
 
 [App 进程与文件路径入口](mobile-core-prototype.md#711-app-进程安全域与文件路径复验)补充正常 Activity / Simulator App 的双 bridge、命名 VFS、文件属主 / 权限、Android SELinux / 外部访问拒绝、iOS 备份排除及中断清理。iOS Simulator 文件保护属性不可取单列未验证；正常 App 启动不等于真机 sandbox / entitlement 已通过，Android 模拟器 release 也不替代硬件保护与系统认证。本切片不重复计入逐点 pager 故障数。
 
-M0-C 退出需两端实际加密库、文件边界、系统密钥失效后的独立本机恢复和可评审的 KDF 资源证据。Android / iOS 策略可以适配平台能力，但不能降级为明文或删除独立恢复路径。
+M0-C 整体完成仍需两端实际加密库、文件边界、系统密钥失效后的独立本机恢复和可评审的 KDF 资源证据；Android 对应项在 M1 正式退出前、iOS 对应项在 M2 双端准入前关闭，未通过部分持续保留，内部开发不构成该项验收。Android / iOS 策略可以适配平台能力，但不能降级为明文或删除独立恢复路径。
 
 ## 4. 单项证据格式与清理
 
@@ -98,7 +106,7 @@ M0-C 退出需两端实际加密库、文件边界、系统密钥失效后的独
 | 日常系统密钥与独立本机恢复 | C05–C12，两端取消 / 失效 / 重启 / 后台的实际结果 |
 | KDF profile、资源边界和错误语义 | C03–C04 / C08 的向量、真机资源与负向结果 |
 
-对应 ADR 记录采用、排除原因、影响与未验证范围；实际实现同步正式契约和真实检查入口。M0-D 的条件提交、幂等、代次、删除与迁移冻结以[同步规格](../sync-protocol.md)和[事务共同案例](../validation/sync-cases.md)为评审入口；M0-E 的 CSV / 认证归档 / 暂存切换以[数据可迁移性](../data-portability.md)和 [E01–E24](../validation/portability-cases.md)评审并验证后冻结，均复用共同账务样例。空白设备仅依赖独立归档 / 备份口令恢复，与现有同库 bootstrap 重开分别取证；M0-B / C 的最小运行证据不能替代这两项，更不能直接宣布 M1 或公开 MVP 完成。
+对应 ADR 按适用平台记录采用、排除原因、影响与未验证范围；实际实现同步正式契约和真实检查入口。内部桥接选择只记录开发候选，不能提前作上表的生产冻结。M0-D 的条件提交、幂等、代次、删除与迁移冻结以[同步规格](../sync-protocol.md)和[事务共同案例](../validation/sync-cases.md)为评审入口；M0-E 的 CSV / 认证归档 / 暂存切换以[数据可迁移性](../data-portability.md)和 [E01–E24](../validation/portability-cases.md)评审并验证后冻结，均复用共同账务样例。空白设备仅依赖独立归档 / 备份口令恢复，与现有同库 bootstrap 重开分别取证；M0-B / C 的最小运行证据不能替代这两项，更不能直接宣布 M1 或公开 MVP 完成。
 
 D-DB 的 PostgreSQL 原子性实验和 E-CSV 的 SQLCipher 持久批次分别有[数据库入口](../validation/sync-cases.md#51-d-db-独立-postgresql-实验)与[导入入口](../validation/portability-cases.md#52-e-csv-持久任务与原子发布候选)。它们复用共同案例，但没有连接成端到端同步；CSV v2 的目标身份、来源及批次恢复只覆盖宿主实验，不由现有移动 v1 bootstrap 或薄桥接 / FRB 结果自动获得设备证据。后续接入需另验实际 UI、锁定 / 取消、切库与晚返回隔离。
 
@@ -139,6 +147,10 @@ API 24 仍只是 Android 编译候选；当前系统保护 adapter 在 API 30 �
 | [bootstrap.dart](../../apps/m0_probe/lib/src/bootstrap.dart)、[bootstrap_selection.dart](../../apps/m0_probe/lib/src/bootstrap_selection.dart) | 人工清理先保存全部候选，再清平台项与核心目录，最后撤销 selection；失败保留身份，重开页可重试，核心目录已删除时也不依赖 status | 实现边界见[人工实验流程](mobile-core-prototype.md#713-人工实验页的精确失效清理与候选切换)。真实平台项删除失败、设备中断和最后 owner / lock 清理仍需目标证据；不增加 shell / 外部秘密命令通道 |
 | [mobile_probe_device.py](../../scripts/mobile_probe_device.py)、[check-mobile-bootstrap.py](../../scripts/check-mobile-bootstrap.py) | 模拟器显式目标校验、跨 PID 恢复和独立 A11 比对 | Android 依赖 `run-as` 与私有 FIFO，iOS 依赖 `simctl` 和宿主可访问容器；不是非 debuggable 真机 release 通道。保留限制，不传入真机 ID 重试，也不打开调试权限来满足控制器 |
 | [Android M0Protection](../../apps/m0_probe/android/app/src/main/kotlin/com/radishledger/radishledger_probe/M0Protection.kt) | API 30+ 能力检查、逐次认证、结构化失败、精确 alias 删除；API 31+ 创建响应读取 `KeyInfo.securityLevel`，API 30 记录 `unmeasured`；service 已将非秘密等级带到结果，UI 可显示原始代码 | 真机诊断仍需实际等级与平台错误码；转发与显示在宿主使用替身验证。UI 显示“可用”或等级代码不能代替实际认证与硬件等级核验 |
+| [Android 内部候选恢复](mobile-core-prototype.md#88-准备并重新解锁候选账簿) | 独立候选身份、受平台保护的 DB Key 封装、A11 事实与新发送队列核对。正常 release 已在 API 35 模拟器实测系统 PIN、保护项创建和读回及新 PID 同候选重开 | 真机系统项失效、硬件和文件保护仍按矩阵验收。保留认证取消、无认证、旧活动槽和原归档保全的判据 |
+| [Android 活动切换与再次归档](../validation/portability-cases.md#514-android-用户确认与活动条件切换) | 正常 release 模拟器验证空槽确认切换，经系统 PIN 保存后强停重开，以及 `0.2` Downloads 回读、发布并由另一空模拟器恢复。宿主另验选择未定、旧库竞争和提交窗口中断 | 真机验证保护、文件保存及空白设备恢复。非空原库切换的移动证据、真实 I/O 与掉电另验 |
+| [Android CSV 只读导入预览](../validation/portability-cases.md#516-android-csv-只读导入预览) | 正常 release 模拟器验证普通账簿的系统文件选择、映射、逐行错误和同 PID 前后台清理。已选恢复账簿预览及过期选择、序号拒绝有宿主进程证据 | 真机确认文件提供方和敏感内容生命周期，补已选恢复账簿的移动运行证据。普通账簿持久导入见下项 |
+| [Android 普通账簿 CSV 持久导入](../validation/portability-cases.md#518-android-普通账簿-csv-持久导入) | API 35 模拟器在内部 release 核对备份并升级，分两批导入 A01。暂停并强停后从第 4 条继续，同文件再选可明确跳过已导入行 | 真机上的资源占用、文件访问与生命周期，以及实际输入的留存和清理仍待验收。已选恢复账簿的设备端只提供预览 |
 | [iOS M0Protection](../../apps/m0_probe/ios/Runner/M0Protection.swift)、[M0FileBoundary](../../apps/m0_probe/ios/Runner/M0FileBoundary.swift)、[M0FileProtectionProbe](../../apps/m0_probe/ios/Runner/M0FileProtectionProbe.swift) | Keychain 精确 service / account；storage 请求 Complete；读取实际文件属性；可选有界 read / writeOpen 与独立合成对照 pwrite、同步 / 回读及关闭错误报告 | 首次创建 / 已有目录重开与新 DB / WAL / SHM 属性、真实设备锁屏读写拒绝均需实测；同一 bootstrap 库已接入 A11 前后复核，缺失 sidecar 单独标记；已有 iOS Simulator 页面复验不包含真机锁屏 IO 拒绝，实际目标覆盖见 current。不能只凭属性或对照写入通过 C02 / C09 |
 | [file_boundary_main.dart](../../apps/m0_probe/lib/file_boundary_main.dart)、[file_boundary.dart](../../apps/m0_probe/lib/src/file_boundary.dart) | App 内运行双 bridge × MEMORY / FILE、独立 A11 计数、属性验证与精确目录清理；真机属性缺失 / 较弱时拒绝，硬件结论始终未验证 | 新增可选 45 秒锁屏阶段与取消，独立对照实际写入及关闭错误检查，明确未执行 / 拒绝 / 恢复，详见[有界锁屏观测](mobile-core-prototype.md#715-ios-有界锁屏访问观测)；iOS 报告读取仍由模拟器控制器完成。需确定真机可用的有界非秘密报告获取方式与新 PID 证明；临时目录 journal 不作为设备重启后的持久归属保证 |
 | [Android 构建配置](../../apps/m0_probe/android/app/build.gradle.kts)、[iOS 工程](../../apps/m0_probe/ios/Runner.xcodeproj/project.pbxproj) | Android release 使用项目隔离测试签名；iOS 已有测试 bundle 标识和 native 构建链 | Android 核验现有包签名是否冲突；iOS 明确 team / profile 后再审阅最终签名包 entitlement 与 provisioning。native 构建成功不表示签名、安装或容器权限已验证 |

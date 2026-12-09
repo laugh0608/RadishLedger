@@ -1,10 +1,15 @@
 use radishledger_core::crypto;
 use serde_json::{Value, json};
-use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Child;
 use zeroize::Zeroizing;
+
+#[path = "bootstrap/worker.rs"]
+mod worker;
+use worker::{finish, spawn_request, wait_at_marker};
+
+// 子进程各有自己的 KDF 门禁；本测试进程内的归档解封共用这把锁。
+static ARCHIVE_KDF: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn start(directory: &Path, run: &str, action: Value, pause: Option<&str>, secret: &[u8]) -> Child {
     start_request(directory, run, action, pause, None, secret)
@@ -36,56 +41,13 @@ fn start_request_with_worker(
     fault: Option<Value>,
     secret: &[u8],
 ) -> Child {
-    let metadata = serde_json::to_vec(
-        &json!({"abi":1,"directory":directory,"run":run,"action":action,"pause_at":pause,"file_fault":fault}),
+    spawn_request(
+        worker,
+        json!({"abi":1,"directory":directory,"run":run,"action":action,"pause_at":pause,"file_fault":fault}),
+        secret,
     )
-    .unwrap();
-    let mut child = Command::new(worker)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    stdin
-        .write_all(&(metadata.len() as u32).to_be_bytes())
-        .unwrap();
-    stdin
-        .write_all(&(secret.len() as u32).to_be_bytes())
-        .unwrap();
-    stdin.write_all(&metadata).unwrap();
-    stdin.write_all(secret).unwrap();
-    child
 }
-fn finish(mut child: Child) -> (Value, Zeroizing<Vec<u8>>) {
-    let deadline = Instant::now() + Duration::from_secs(40);
-    // 输出有界（本切片 < 8 KiB），先有界等待；超时只终止本函数创建的 PID。
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() > deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("bootstrap worker exceeded deadline");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut output = Zeroizing::new(Vec::new());
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .take(32768)
-        .read_to_end(&mut output)
-        .unwrap();
-    assert!(child.wait().unwrap().success());
-    assert!(output.len() >= 8);
-    let metadata_len = u32::from_be_bytes(output[..4].try_into().unwrap()) as usize;
-    let secret_len = u32::from_be_bytes(output[4..8].try_into().unwrap()) as usize;
-    assert!(
-        metadata_len <= 16384 && secret_len <= 128 && output.len() == 8 + metadata_len + secret_len
-    );
-    let value = serde_json::from_slice(&output[8..8 + metadata_len]).unwrap();
-    (value, Zeroizing::new(output[8 + metadata_len..].to_vec()))
-}
+
 fn call(directory: &Path, run: &str, action: Value, secret: &[u8]) -> (Value, Zeroizing<Vec<u8>>) {
     finish(start(directory, run, action, None, secret))
 }
@@ -156,29 +118,680 @@ fn hashes(path: &Path) -> std::collections::BTreeMap<String, String> {
         })
         .collect()
 }
-fn kill_at(directory: &Path, run: &str, mut child: Child, point: &str) {
-    let marker = directory.join(format!("m0c-{run}/paused.json"));
-    let deadline = Instant::now() + Duration::from_secs(35);
-    loop {
-        if let Ok(bytes) = std::fs::read(&marker)
-            && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
-            && value["pid"] == child.id()
-            && value["point"] == point
-        {
-            break;
-        }
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("worker exited before fault marker: {status}");
-        }
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("fault marker timeout");
-        }
-        std::thread::sleep(Duration::from_millis(10));
+
+#[test]
+fn restore_candidate_reopens_a11_under_the_same_identity_across_processes() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path();
+    let run = crypto::fingerprint(b"A11 restore candidate")[..32].to_string();
+    let fixture = |action, secret: &[u8]| call(directory, &run, action, secret);
+    let local = b"public synthetic original";
+    let password = b"public synthetic candidate archive";
+    let (_, recovery) = ok(fixture(json!({"kind":"newRecovery"}), &[]));
+    let input = Zeroizing::new([local.as_slice(), &recovery].concat());
+    let (created, _) = ok(fixture(json!({"kind":"create"}), &input));
+    ok(fixture(json!({"kind":"confirm"}), &recovery));
+    let (seeded, _) = ok(fixture(
+        json!({"kind":"seed","unlock":"recovery"}),
+        &recovery,
+    ));
+    assert_nonempty(&seeded);
+    let export = directory.join("archive-export");
+    std::fs::create_dir(&export).unwrap();
+    let input = Zeroizing::new([local.as_slice(), password].concat());
+    ok(finish(spawn_request(
+        Path::new(env!("CARGO_BIN_EXE_m0-bootstrap-worker")),
+        json!({"abi":1,"directory":directory,"run":run,
+            "expected_identity":[created["vault"],created["device"]],
+            "action":{"kind":"prepareArchive","unlock":"password","stage":"archive-export","archive_bytes":password.len()}}),
+        &input,
+    )));
+    let original = directory.join(format!("m0c-{run}"));
+    let original_hashes = hashes(&original);
+    let cipher = std::fs::read(export.join("sealed")).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let stage_at = |name: &str| {
+        let path = cache.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("source.rla"), &cipher).unwrap();
+        let (report, secret) = ok(call(
+            cache.path(),
+            &run,
+            json!({"kind":"prepareRestore","stage":name}),
+            password,
+        ));
+        (path, report["ticket"].clone(), secret)
+    };
+    let (first_path, first_ticket, first_key) = stage_at("archive-before");
+    let register = |stage: &str, ticket: &Value, secret: &[u8]| {
+        let input = Zeroizing::new([secret, password].concat());
+        ok(fixture(json!({"kind":"registerRestoreCandidate", "stage":stage,"ticket":ticket,"input_directory":cache.path()}), &input)).0
+    };
+    let registered = register("archive-before", &first_ticket, &first_key);
+    let candidate = &registered["candidate"];
+    let reopen = json!({"kind":"reopenRestoreCandidate","candidate":candidate});
+    let provision = json!({"kind":"newRestoreProtection","candidate":candidate});
+    let (_, platform_key) = ok(fixture(provision.clone(), &[]));
+    assert_eq!(
+        fixture(reopen.clone(), &platform_key).0["error"]["code"],
+        "restore_candidate_pending"
+    );
+    let finish_candidate = |stage: &str, ticket: &Value, stage_key: &[u8], password: &[u8]| {
+        let input = Zeroizing::new([&platform_key[..], stage_key, password].concat());
+        fixture(
+            json!({"kind":"prepareRestoreCandidate","candidate":candidate,"stage":stage,"ticket":ticket,"input_directory":cache.path()}),
+            &input,
+        )
+    };
+    assert_eq!(
+        finish_candidate("archive-before", &first_ticket, &first_key, b"wrong").0["error"]["code"],
+        "archive_unlock_failed"
+    );
+    assert_eq!(
+        fixture(provision, &[]).0["error"]["code"],
+        "restore_candidate_mismatch"
+    );
+    let bootstrap_path = directory.join("restore-candidate.json");
+    let protected: Value =
+        serde_json::from_slice(&std::fs::read(&bootstrap_path).unwrap()).unwrap();
+    std::fs::remove_dir_all(first_path).unwrap();
+    let (second_path, second_ticket, second_key) = stage_at("archive-reselected");
+    let resumed = register("archive-reselected", &second_ticket, &second_key);
+    assert_eq!(resumed["candidate"], *candidate);
+    assert_eq!(resumed["generation"], registered["generation"]);
+    assert_eq!(resumed["canProvision"], false);
+    let (prepared, _) = ok(finish_candidate(
+        "archive-reselected",
+        &second_ticket,
+        &second_key,
+        password,
+    ));
+    assert_eq!(
+        std::fs::read(second_path.join("source.rla")).unwrap(),
+        cipher
+    );
+    std::fs::remove_dir_all(second_path).unwrap();
+    let ready: Value = serde_json::from_slice(&std::fs::read(bootstrap_path).unwrap()).unwrap();
+    assert_eq!(protected["state"]["database"], ready["state"]["database"]);
+    assert_eq!(
+        fixture(reopen.clone(), &second_key).0["error"]["code"],
+        "authentication_failed"
+    );
+    let (reopened, _) = ok(fixture(reopen.clone(), &platform_key));
+    assert_eq!(prepared, reopened);
+    for (field, expected) in [
+        ("netAssetsMinor", json!("18000")),
+        ("revisions", json!(8)),
+        ("intents", json!(7)),
+        ("deleted", json!(1)),
+        ("candidates", json!(2)),
+        ("activeQueueCount", json!(0)),
+    ] {
+        assert_eq!(reopened[field], expected, "{field}");
     }
+    assert_eq!(reopened["candidate"], *candidate);
+    let db = directory.join(format!("restore-{}/stage.db", candidate.as_str().unwrap()));
+    let preserved_db = directory.join("preserved.db");
+    std::fs::rename(&db, &preserved_db).unwrap();
+    assert_eq!(
+        fixture(reopen, &platform_key).0["error"]["code"],
+        "restore_stage_missing"
+    );
+    assert!(!db.exists());
+    assert_eq!(hashes(&original), original_hashes);
+    assert_eq!(std::fs::read(export.join("sealed")).unwrap(), cipher);
+    std::fs::rename(&preserved_db, &db).unwrap();
+
+    // 另一个正常可写的原活动库用于核对确认期间的新事实。
+    let active_run = "00000000000000000000000000000001";
+    let active = |action, input: &[u8]| call(directory, active_run, action, input);
+    let (empty_preview, _) = ok(active(
+        json!({"kind":"previewRestoreSwitch","candidate":candidate}),
+        &platform_key,
+    ));
+    assert_eq!(empty_preview["original"]["state"], "empty");
+    let (_, recovery) = ok(active(json!({"kind":"newRecovery"}), &[]));
+    let input = Zeroizing::new([local.as_slice(), &recovery].concat());
+    let (created, _) = ok(active(json!({"kind":"create"}), &input));
+    ok(active(json!({"kind":"confirm"}), &recovery));
+    let old_empty_confirmation = json!({"kind":"confirmRestoreSwitch","candidate":candidate,
+        "confirmation":empty_preview["confirmation"]});
+    assert_eq!(
+        active(old_empty_confirmation, &platform_key).0["error"]["code"],
+        "selection_stale"
+    );
+    let identity = json!([created["vault"], created["device"]]);
+    let writer = |id: &str| {
+        finish(spawn_request(
+            Path::new(env!("CARGO_BIN_EXE_m0-bootstrap-worker")),
+            json!({"abi":1,"directory":directory,"run":active_run,"expected_identity":identity,
+                "action":{"kind":"saveLocal","unlock":"password","command":{"kind":"category",
+                    "id":id,"categoryKind":"expense","name":"Synthetic category"}}}),
+            local,
+        ))
+    };
+    let upgrade_original = || {
+        finish(spawn_request(
+            Path::new(env!("CARGO_BIN_EXE_m0-bootstrap-worker")),
+            json!({"abi":1,"directory":directory,"run":active_run,"expected_identity":identity,
+                "action":{"kind":"upgradeCsvStorage","unlock":"password","stage":"archive-export","archive_bytes":password.len()}}),
+            &[local.as_slice(), password.as_slice()].concat(),
+        )).0
+    };
+    let candidate_and_old = Zeroizing::new([&platform_key[..], local.as_slice()].concat());
+    let preview = || {
+        ok(active(
+            json!({"kind":"previewRestoreSwitch","candidate":candidate,
+        "original_unlock":"password"}),
+            &candidate_and_old,
+        ))
+        .0
+    };
+    let confirm = |proposed: &Value| {
+        json!({"kind":"confirmRestoreSwitch","candidate":candidate,
+        "original_unlock":"password","confirmation":proposed["confirmation"]})
+    };
+    let stale_preview = preview();
+    let category = "00000000000000000000000000000191";
+    ok(writer(category));
+    assert_eq!(
+        active(confirm(&stale_preview), &candidate_and_old).0["error"]["code"],
+        "selection_stale"
+    );
+    let active_dir = directory.join(format!("m0c-{active_run}"));
+    let preserved = hashes(&active_dir);
+    let first = preview();
+    let pause = |preview_report: &Value, point: &str| {
+        let worker = start(
+            directory,
+            active_run,
+            confirm(preview_report),
+            Some(point),
+            &candidate_and_old,
+        );
+        kill_at_marker(&directory.join("restore-switch-paused.json"), worker, point);
+    };
+    pause(&first, "restoreSwitchPending");
+    let locate = || ok(active(json!({"kind":"locate"}), &[])).0;
+    let registration = directory.join("restore-candidate.json");
+    let saved_registration = directory.join("saved-registration");
+    // 原选择待核对时，候选材料不可用仍可用原钥核对原账簿。
+    std::fs::rename(&registration, &saved_registration).unwrap();
+    assert_eq!(locate()["state"], "pendingOriginalSwitch");
+    assert_eq!(writer(category).0["error"]["code"], "selection_uncertain");
+    assert_eq!(upgrade_original()["error"]["code"], "selection_uncertain");
+    let resolve = json!({"kind":"resolveOriginalRestoreSwitch","selection":locate()["selection"],"original_unlock":"password"});
+    assert_eq!(
+        active(resolve.clone(), b"wrong").0["error"]["code"],
+        "authentication_failed"
+    );
+    assert_eq!(ok(active(resolve, local)).0["state"], "registered");
+    std::fs::rename(&saved_registration, &registration).unwrap();
+    assert_eq!(
+        active(confirm(&first), &candidate_and_old).0["error"]["code"],
+        "selection_stale"
+    );
+
+    pause(&preview(), "restoreSwitchPublished");
+    let pending = locate();
+    assert_eq!(pending["state"], "pendingCandidateSwitch");
+    assert_eq!(writer(category).0["error"]["code"], "selection_uncertain");
+    let open = json!({"kind":"openSelectedRestore","candidate":candidate,"selection":pending["selection"]});
+    let selected = |operation| {
+        json!({"kind":"selectedLedger","candidate":candidate,
+        "selection":pending["selection"],"operation":operation})
+    };
+    assert_eq!(
+        active(
+            selected(json!({"kind":"readEntries","index":0,"sequence":0})),
+            &platform_key,
+        )
+        .0["error"]["code"],
+        "selection_uncertain"
+    );
+    assert_eq!(
+        active(open.clone(), &second_key).0["error"]["code"],
+        "authentication_failed"
+    );
+    assert_eq!(locate(), pending);
+    let (verified, _) = ok(active(open.clone(), &platform_key));
+    assert_eq!(verified["netAssetsMinor"], "18000");
+    assert_eq!(verified["intents"], 7);
+    assert_eq!(verified["activeQueueCount"], 0);
+    assert_eq!(verified["candidate"], *candidate);
+    assert_eq!(locate()["state"], "selectedRestore");
+    assert_eq!(upgrade_original()["error"]["code"], "selection_stale");
+    assert_eq!(ok(active(open.clone(), &platform_key)).0, verified);
+    let account = verified["book"]["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "cash")
+        .unwrap();
+    let category = verified["book"]["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "expense")
+        .unwrap();
+    let references = ok(active(
+        selected(json!({"kind":"csvReferences"})),
+        &platform_key,
+    ))
+    .0;
+    assert_eq!(references["references"]["sequence"], 0);
+    let csv =
+        b"type,amount,date,currency,account,category\nexpense,0.37,2026-11-29,CNY,cash,dining\n";
+    let choices = serde_json::to_vec(&json!({"hasHeader":true,
+        "fields":["kind","amount","date","currency","account","category"],
+        "kinds":["expense"],"accounts":[account["id"]],"categories":[category["id"]]}))
+    .unwrap();
+    let csv_input = Zeroizing::new([&platform_key[..], csv.as_slice(), &choices].concat());
+    let preview_csv = |sequence| {
+        selected(json!({"kind":"previewCsv","preview":{
+            "sequence":sequence,"credential_bytes":platform_key.len(),"file_bytes":csv.len()
+        }}))
+    };
+    let csv_review = ok(active(preview_csv(0), &csv_input)).0;
+    assert_eq!(csv_review["selection"], pending["selection"]);
+    assert_eq!(
+        csv_review["csvPreview"]["rows"][0]["event"]["amountMinor"],
+        "37"
+    );
+    assert_eq!(csv_review["csvPreview"]["rows"][0]["errors"], json!([]));
+    let mut stale_csv = preview_csv(0);
+    stale_csv["selection"] = json!("00000000000000000000000000000204");
+    assert_eq!(
+        active(stale_csv, &csv_input).0["error"]["code"],
+        "selection_stale"
+    );
+    assert_eq!(ok(active(open.clone(), &platform_key)).0, verified);
+    let event = "00000000000000000000000000000202";
+    let expense = json!({"kind":"saveLocal","command":{"kind":"entry", "direction":"expense",
+        "amountYuan":"0.37","businessDate":"2026-11-29","accountId":account["id"],"categoryId":category["id"],
+        "identity":{"operationId":"00000000000000000000000000000201","eventId":event,
+        "revisionId":"00000000000000000000000000000203"}}});
+    let mut replay = expense.clone();
+    replay["command"]["identity"]["operationId"] = seeded["audit"]["operations"][0].clone();
+    assert_eq!(
+        active(selected(replay), &platform_key).0["error"]["code"],
+        "archived_operation"
+    );
+    let mut stale = selected(expense.clone());
+    stale["selection"] = json!("00000000000000000000000000000204");
+    assert_eq!(
+        active(stale, &platform_key).0["error"]["code"],
+        "selection_stale"
+    );
+    assert_eq!(ok(active(open.clone(), &platform_key)).0, verified);
+    let kill_save = |point| {
+        let worker = start(
+            directory,
+            active_run,
+            selected(expense.clone()),
+            Some(point),
+            &platform_key,
+        );
+        kill_at_marker(&directory.join("restore-save-paused.json"), worker, point);
+    };
+    kill_save("selectedSavePrepared");
+    let rolled_back = ok(active(open.clone(), &platform_key)).0;
+    assert_eq!(rolled_back["lastSaveCommitted"], false);
+    assert_eq!(rolled_back["book"], verified["book"]);
+    assert_eq!(rolled_back["activeQueueCount"], 0);
+    kill_save("selectedSaveCommitted");
+    let committed = ok(active(open, &platform_key)).0;
+    assert_eq!(
+        active(preview_csv(0), &csv_input).0["error"]["code"],
+        "stale_csv_preview"
+    );
+    for (field, value) in [
+        ("lastSaveCommitted", json!(true)),
+        ("netAssetsMinor", json!("17963")),
+        ("revisions", json!(9)),
+        ("intents", json!(7)),
+        ("activeQueueCount", json!(1)),
+        ("deleted", json!(1)),
+        ("candidates", json!(2)),
+    ] {
+        assert_eq!(committed[field], value, "{field}");
+    }
+    assert_eq!(committed["candidate"], *candidate);
+    assert_eq!(committed["selection"], pending["selection"]);
+    let repeated = ok(active(selected(expense), &platform_key)).0;
+    assert_eq!(committed["book"], repeated["book"]);
+    let sequence = &committed["book"]["sequence"];
+    let page = ok(active(
+        selected(json!({"kind":"readEntries","index":0,"sequence":sequence})),
+        &platform_key,
+    ))
+    .0;
+    assert_eq!(page["entryPage"]["recentEntries"][0]["id"], event);
+    assert_eq!(page["entryPage"]["recentEntries"][0]["amountMinor"], "37");
+    let month = ok(active(
+        selected(json!({"kind":"readMonth","month":"2026-11","sequence":sequence})),
+        &platform_key,
+    ))
+    .0;
+    assert_eq!(month["monthSummary"]["grossExpenseMinor"], "37");
+
+    let second_password = b"public synthetic selected ledger archive";
+    let reexport = directory.join("archive-selected");
+    std::fs::create_dir(&reexport).unwrap();
+    let input = Zeroizing::new([&platform_key[..], second_password].concat());
+    let archived = ok(active(
+        selected(json!({"kind":"prepareArchive","stage":"archive-selected",
+        "archive_bytes":second_password.len()})),
+        &input,
+    ))
+    .0;
+    assert_eq!(archived["selection"], pending["selection"]);
+    let restored_cipher = std::fs::read(reexport.join("sealed")).unwrap();
+    assert_eq!(restored_cipher[10..12], [0, 2]);
+    std::fs::write(reexport.join("readback"), &restored_cipher).unwrap();
+    let verify =
+        json!({"kind":"verifyArchive","stage":"archive-selected","digest":archived["digest"]});
+    assert_eq!(
+        active(verify.clone(), password).0["error"]["code"],
+        "archive_unlock_failed"
+    );
+    assert_eq!(ok(active(verify, second_password)).0["verified"], true);
+    assert_reexport_restores_to_empty_target(&restored_cipher, second_password, candidate, event);
+
+    let category = "00000000000000000000000000000191";
+    assert_eq!(writer(category).0["error"]["code"], "selection_stale");
+    assert_eq!(hashes(&active_dir), preserved);
+    assert_eq!(hashes(&original), original_hashes);
+    assert_eq!(std::fs::read(export.join("sealed")).unwrap(), cipher);
+    std::fs::rename(
+        directory.join("restore-selection-v1.json"),
+        directory.join("saved-selection"),
+    )
+    .unwrap();
+    assert_eq!(
+        active(json!({"kind":"locate"}), &[]).0["error"]["code"],
+        "selection_mismatch"
+    );
+}
+
+fn assert_reexport_restores_to_empty_target(
+    cipher: &[u8],
+    password: &[u8],
+    source_candidate: &Value,
+    event: &str,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let run = "00000000000000000000000000000001";
+    let stage = cache.path().join("archive-reimport");
+    std::fs::create_dir(&stage).unwrap();
+    std::fs::write(stage.join("source.rla"), cipher).unwrap();
+    let (prepared, stage_key) = ok(call(
+        cache.path(),
+        run,
+        json!({"kind":"prepareRestore","stage":"archive-reimport"}),
+        password,
+    ));
+    let ticket = &prepared["ticket"];
+    let target = |action, secret: &[u8]| ok(call(root.path(), run, action, secret));
+    assert_eq!(target(json!({"kind":"locate"}), &[]).0["state"], "empty");
+    let input = Zeroizing::new([&stage_key[..], password].concat());
+    let registered = target(
+        json!({"kind":"registerRestoreCandidate","stage":"archive-reimport",
+        "ticket":ticket,"input_directory":cache.path()}),
+        &input,
+    )
+    .0;
+    let candidate = &registered["candidate"];
+    assert_ne!(candidate, source_candidate);
+    let (_, key) = target(
+        json!({"kind":"newRestoreProtection","candidate":candidate}),
+        &[],
+    );
+    let input = Zeroizing::new([&key[..], &stage_key[..], password].concat());
+    target(
+        json!({"kind":"prepareRestoreCandidate","candidate":candidate,"stage":"archive-reimport",
+        "ticket":ticket,"input_directory":cache.path()}),
+        &input,
+    );
+    let preview = target(
+        json!({"kind":"previewRestoreSwitch","candidate":candidate}),
+        &key,
+    )
+    .0;
+    assert_eq!(preview["original"]["state"], "empty");
+    target(
+        json!({"kind":"confirmRestoreSwitch","candidate":candidate,"confirmation":preview["confirmation"]}),
+        &key,
+    );
+    let located = target(json!({"kind":"locate"}), &[]).0;
+    let reopened = target(json!({"kind":"openSelectedRestore","candidate":candidate,"selection":located["selection"]}), &key).0;
+    for (field, value) in [
+        ("netAssetsMinor", json!("17963")),
+        ("revisions", json!(9)),
+        ("intents", json!(8)),
+        ("activeQueueCount", json!(0)),
+        ("deleted", json!(1)),
+        ("candidates", json!(2)),
+        ("lastSaveCommitted", Value::Null),
+    ] {
+        assert_eq!(reopened[field], value, "{field}");
+    }
+    assert_eq!(reopened["book"]["recentEntries"][0]["id"], event);
+    assert_eq!(reopened["book"]["recentEntries"][0]["amountMinor"], "37");
+    assert_eq!(std::fs::read(stage.join("source.rla")).unwrap(), cipher);
+}
+fn kill_at(directory: &Path, run: &str, child: Child, point: &str) {
+    kill_at_marker(
+        &directory.join(format!("m0c-{run}/paused.json")),
+        child,
+        point,
+    );
+}
+
+fn kill_at_marker(marker: &Path, mut child: Child, point: &str) {
+    wait_at_marker(marker, &mut child, point);
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
+}
+
+#[path = "bootstrap/csv_upgrade.rs"]
+mod csv_upgrade;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "bootstrap/restored_csv.rs"]
+mod restored_csv;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "bootstrap/selected_csv_upgrade.rs"]
+mod selected_csv_upgrade;
+
+#[test]
+fn local_book_reopens_receipts_transactions_and_balances_across_processes() {
+    let dir = tempfile::tempdir().unwrap();
+    let directory = dir.path();
+    let run = "00000000000000000000000000000001";
+    let password = b"synthetic local ledger process test";
+    let (_, recovery) = ok(call(directory, run, json!({"kind":"newRecovery"}), &[]));
+    let mut create_input = Zeroizing::new(password.to_vec());
+    create_input.extend_from_slice(&recovery);
+    let (created, _) = ok(call(
+        directory,
+        run,
+        json!({"kind":"create"}),
+        &create_input,
+    ));
+    let identity = json!([created["vault"], created["device"]]);
+    let process = |action, pause| {
+        spawn_request(
+            Path::new(env!("CARGO_BIN_EXE_m0-bootstrap-worker")),
+            json!({"abi":1,"directory":directory,"run":run,"action":action,
+                   "pause_at":pause,"expected_identity":identity,"include_ledger":true}),
+            password,
+        )
+    };
+    let save = |command, pause| {
+        process(
+            json!({"kind":"saveLocal","unlock":"password","command":command}),
+            pause,
+        )
+    };
+    let reopen = || {
+        ok(finish(process(
+            json!({"kind":"inspect","unlock":"password"}),
+            None,
+        )))
+        .0
+    };
+    let id = |n: usize| format!("{n:032x}");
+    let write_identity = |n| json!({"operationId":id(n),"eventId":id(n+1),"revisionId":id(n+2)});
+    // A01 的银行期初和收入，另在同一账户录入 30 元支出以核对借贷方向。
+    let account = json!({"kind":"account","id":id(1),"accountKind":"bank","name":"合成银行",
+        "amountYuan":"1000.00","businessDate":"2026-01-01","identity":write_identity(10)});
+    let income_category =
+        json!({"kind":"category","id":id(2),"categoryKind":"income","name":"合成工资"});
+    let expense_category =
+        json!({"kind":"category","id":id(3),"categoryKind":"expense","name":"合成餐饮"});
+    let income = json!({"kind":"entry","direction":"income","amountYuan":"2000.00",
+        "businessDate":"2026-01-05","accountId":id(1),"categoryId":id(2),"identity":write_identity(20)});
+    let expense = json!({"kind":"entry","direction":"expense","amountYuan":"30.00",
+        "businessDate":"2026-01-07","accountId":id(1),"categoryId":id(3),"identity":write_identity(30)});
+
+    assert_eq!(
+        finish(save(account.clone(), None)).0["error"]["code"],
+        "recovery_unconfirmed"
+    );
+    ok(call(directory, run, json!({"kind":"confirm"}), &recovery));
+    let mut bad_opening = account.clone();
+    bad_opening["businessDate"] = json!("2026-02-29");
+    assert_eq!(
+        finish(save(bad_opening, None)).0["error"]["code"],
+        "invalid_calendar_date"
+    );
+    assert_eq!(reopen()["book"]["accounts"], json!([]));
+
+    let pending = save(account.clone(), Some("localSavePrepared"));
+    let pending_pid = pending.id();
+    kill_at(directory, run, pending, "localSavePrepared");
+    let rolled_back = reopen();
+    assert_ne!(rolled_back["pid"], pending_pid);
+    assert_eq!(rolled_back["lastSaveCommitted"], false);
+    assert_eq!(rolled_back["book"]["accounts"], json!([]));
+    let (opened, _) = ok(finish(save(account.clone(), None)));
+    let (replayed, _) = ok(finish(save(account, None)));
+    assert_eq!(opened["book"], replayed["book"]);
+    assert_eq!(opened["book"]["balancesMinor"][id(1)], "100000");
+    assert_eq!(opened["book"]["recentEntries"], json!([]));
+
+    for category in [income_category, expense_category] {
+        let (registered, _) = ok(finish(save(category.clone(), None)));
+        assert_eq!(
+            registered["book"],
+            ok(finish(save(category, None))).0["book"]
+        );
+    }
+    let mut wrong_category = income.clone();
+    wrong_category["categoryId"] = json!(id(3));
+    assert_eq!(
+        finish(save(wrong_category, None)).0["error"]["code"],
+        "category_type_mismatch"
+    );
+    let (recorded, _) = ok(finish(save(income, None)));
+    assert_eq!(recorded["book"]["balancesMinor"][id(1)], "300000");
+
+    let pending = save(expense.clone(), Some("localSaveCommitted"));
+    let pending_pid = pending.id();
+    kill_at(directory, run, pending, "localSaveCommitted");
+    let reopened = reopen();
+    assert_ne!(reopened["pid"], pending_pid);
+    assert_eq!(reopened["lastSaveCommitted"], true);
+    assert_eq!(reopened["book"]["balancesMinor"][id(1)], "297000");
+    let rows = reopened["book"]["recentEntries"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, event, kind, amount, date, category) in [
+        (&rows[0], id(31), "expense", "3000", "2026-01-07", id(3)),
+        (&rows[1], id(21), "income", "200000", "2026-01-05", id(2)),
+    ] {
+        assert_eq!(row["id"], event);
+        assert_eq!(row["kind"], kind);
+        assert_eq!(row["amountMinor"], amount);
+        assert_eq!(row["businessDate"], date);
+        assert_eq!(row["accountId"], id(1));
+        assert_eq!(row["categoryId"], category);
+    }
+    assert_eq!(ok(finish(save(expense, None))).0["book"], reopened["book"]);
+    let (audit, _) = ok(call(
+        directory,
+        run,
+        json!({"kind":"inspect","unlock":"password"}),
+        password,
+    ));
+    assert_eq!(audit["audit"]["sequence"], 3);
+    assert_eq!(audit["audit"]["operations"].as_array().unwrap().len(), 3);
+    let edit = json!({"kind":"reviseEntry","amountYuan":"25.00","businessDate":"2026-02-01",
+        "previousRevisionId":rows[0]["revisionId"],
+        "identity":{"eventId":rows[0]["id"],"operationId":id(40),"revisionId":id(41)}});
+    kill_at(
+        directory,
+        run,
+        save(edit.clone(), Some("localSavePrepared")),
+        "localSavePrepared",
+    );
+    let uncommitted = reopen();
+    assert_eq!(uncommitted["lastSaveCommitted"], false);
+    assert_eq!(uncommitted["book"], reopened["book"]);
+    kill_at(
+        directory,
+        run,
+        save(edit.clone(), Some("localSaveCommitted")),
+        "localSaveCommitted",
+    );
+    let committed = reopen();
+    assert_eq!(committed["lastSaveCommitted"], true);
+    assert_eq!(committed["book"]["balancesMinor"][id(1)], "297500");
+    let revised = committed["book"]["recentEntries"].as_array().unwrap();
+    assert_eq!(revised.len(), 2);
+    assert_eq!(revised[0]["id"], rows[0]["id"]);
+    assert_eq!(revised[0]["revisionId"], id(41));
+    assert_eq!(revised[0]["businessDate"], "2026-02-01");
+    assert_eq!(revised[1], rows[1]);
+    assert_eq!(ok(finish(save(edit, None))).0["book"], committed["book"]);
+    let delete = json!({"kind":"deleteEntry","previousRevisionId":id(41),
+        "identity":{"eventId":id(31),"operationId":id(50),"revisionId":id(51)}});
+    kill_at(
+        directory,
+        run,
+        save(delete.clone(), Some("localSavePrepared")),
+        "localSavePrepared",
+    );
+    let pending_delete = reopen();
+    assert_eq!(pending_delete["lastSaveCommitted"], false);
+    assert_eq!(pending_delete["book"], committed["book"]);
+    kill_at(
+        directory,
+        run,
+        save(delete.clone(), Some("localSaveCommitted")),
+        "localSaveCommitted",
+    );
+    let deleted = reopen();
+    assert_eq!(deleted["lastSaveCommitted"], true);
+    assert_eq!(deleted["book"]["balancesMinor"][id(1)], "300000");
+    assert_eq!(deleted["book"]["recentEntries"], json!([rows[1]]));
+    assert_eq!(ok(finish(save(delete, None))).0["book"], deleted["book"]);
+    let (audit, _) = ok(call(
+        directory,
+        run,
+        json!({"kind":"inspect","unlock":"password"}),
+        password,
+    ));
+    let snapshot = &audit["audit"]["snapshot"];
+    assert_eq!(snapshot["deletedEventIds"], json!([id(31)]));
+    assert_eq!(snapshot["selectedRevisionIds"][id(31)], id(51));
+    assert_eq!(audit["audit"]["revisions"], 5);
+    assert_eq!(
+        audit["audit"]["operations"],
+        json!([id(10), id(20), id(30), id(40), id(50)])
+    );
+    let (status, _) = ok(call(directory, run, json!({"kind":"status"}), &[]));
+    assert_eq!(status["candidates"], json!([]));
 }
 
 #[test]
@@ -367,6 +980,9 @@ fn real_process_bootstrap_interruptions_and_independent_recovery() {
         "protectionPublished",
     ] {
         let run = radishledger_core::random_id().unwrap();
+        let (empty, _) = ok(call(directory.path(), &run, json!({"kind":"locate"}), &[]));
+        assert_eq!(empty, json!({"state":"empty"}));
+        assert!(!directory.path().join(format!("m0c-{run}")).exists());
         if ["envelopesSaved", "databaseStarted", "databaseReady"].contains(&point) {
             kill_at(
                 directory.path(),
@@ -380,6 +996,7 @@ fn real_process_bootstrap_interruptions_and_independent_recovery() {
                 ),
                 point,
             );
+            let located = call(directory.path(), &run, json!({"kind":"locate"}), &[]);
             let resumed = call(
                 directory.path(),
                 &run,
@@ -387,6 +1004,7 @@ fn real_process_bootstrap_interruptions_and_independent_recovery() {
                 recovery.as_bytes(),
             );
             if point == "databaseStarted" {
+                assert_eq!(located.0["error"]["code"], "missing_database");
                 assert_eq!(resumed.0["error"]["code"], "missing_database");
                 assert!(
                     !directory
@@ -397,7 +1015,18 @@ fn real_process_bootstrap_interruptions_and_independent_recovery() {
                 ok(call(directory.path(), &run, json!({"kind":"cleanup"}), &[]));
                 continue;
             }
-            ok(resumed);
+            let (located, _) = ok(located);
+            assert_eq!(
+                located["state"],
+                if point == "envelopesSaved" {
+                    "initializing"
+                } else {
+                    "registered"
+                }
+            );
+            let (resumed, _) = ok(resumed);
+            assert_eq!(located["vault"], resumed["vault"]);
+            assert_eq!(located["device"], resumed["device"]);
         } else {
             ok(call(
                 directory.path(),
@@ -528,6 +1157,9 @@ fn nonempty_wal_survives_kill_wrong_material_and_original_intent_replay() {
     let path = directory.path().join(format!("m0c-{run}"));
     assert!(std::fs::metadata(path.join("ledger.db-wal")).unwrap().len() > 32);
     let original_files = hashes(&path);
+    let (located, _) = ok(call(directory.path(), &run, json!({"kind":"locate"}), &[]));
+    assert_eq!(located["state"], "registered");
+    assert_eq!(hashes(&path), original_files);
     for (unlock, secret) in [
         (
             "password",
@@ -559,6 +1191,8 @@ fn nonempty_wal_survives_kill_wrong_material_and_original_intent_replay() {
         recovery.as_bytes(),
     ));
     assert_nonempty(&before);
+    assert_eq!(located["vault"], before["vault"]);
+    assert_eq!(located["device"], before["device"]);
     assert_ne!(before["pid"], killed_pid);
     let (password_opened, _) = ok(call(
         directory.path(),
@@ -579,6 +1213,9 @@ fn nonempty_wal_survives_kill_wrong_material_and_original_intent_replay() {
     let bootstrap = std::fs::read(&bootstrap_path).unwrap();
     std::fs::write(&bootstrap_path, b"{").unwrap();
     let corrupted_files = hashes(&path);
+    let located = call(directory.path(), &run, json!({"kind":"locate"}), &[]);
+    assert_eq!(located.0["error"]["code"], "invalid_bootstrap");
+    assert_eq!(hashes(&path), corrupted_files);
     let rejected = call(
         directory.path(),
         &run,
@@ -853,3 +1490,6 @@ fn incomplete_bootstrap_and_confirmation_never_report_false_success() {
     }
     assert_eq!(directory.path().read_dir().unwrap().count(), 0);
 }
+
+#[path = "bootstrap/selected_csv_registration.rs"]
+mod selected_csv_registration;

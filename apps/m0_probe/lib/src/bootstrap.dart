@@ -10,9 +10,10 @@ import 'probe.dart';
 import 'bootstrap_selection.dart';
 
 class BootstrapFailure implements Exception {
-  const BootstrapFailure(this.code, [this.platformCode]);
+  const BootstrapFailure(this.code, [this.platformCode, this.message]);
   final String code;
   final Object? platformCode;
+  final String? message;
   @override
   String toString() => 'BootstrapFailure($code)';
 }
@@ -26,8 +27,11 @@ class BootstrapResult {
   void requireSuccess() {
     if (status['ok'] != true) {
       clear();
+      final error = status['error'] as Map?;
       throw BootstrapFailure(
-        (status['error'] as Map?)?['code'] as String? ?? 'invalid_response',
+        error?['code'] as String? ?? 'invalid_response',
+        null,
+        error?['message'] as String?,
       );
     }
   }
@@ -42,6 +46,8 @@ Future<BootstrapResult> callBootstrap(
   Uint8List input, {
   String? pauseAt,
   Map<String, String>? fileFault,
+  (String, String)? expectedIdentity,
+  bool includeLedger = false,
   int abi = 1,
 }) async {
   final metadata = jsonEncode({
@@ -51,6 +57,9 @@ Future<BootstrapResult> callBootstrap(
     'action': action,
     'pause_at': pauseAt,
     'file_fault': fileFault,
+    if (includeLedger) 'include_ledger': true,
+    if (expectedIdentity case (final vault, final device))
+      'expected_identity': [vault, device],
   });
   final transfer = TransferableTypedData.fromList([input]);
   input.fillRange(0, input.length, 0);
@@ -93,6 +102,8 @@ Future<BootstrapResult> callBootstrap(
 
 /// 平台只处理本次 run / generation 的系统项，账务与封装仍由 Rust 决定。
 class SystemProtection {
+  const SystemProtection();
+
   static const channel = MethodChannel('radishledger/m0c/protection');
   Future<T?> _call<T>(String method, [Map<String, Object?>? arguments]) async {
     try {
@@ -105,8 +116,12 @@ class SystemProtection {
     }
   }
 
-  Future<String> storage() async {
-    final path = await _call<String>('storage');
+  Future<String> storage() => _storage('storage');
+
+  Future<String> internalLedgerStorage() => _storage('internalLedgerStorage');
+
+  Future<String> _storage(String method) async {
+    final path = await _call<String>(method);
     if (path == null || path.isEmpty) {
       throw const BootstrapFailure('storage_unavailable');
     }
@@ -125,9 +140,22 @@ class SystemProtection {
     String run,
     String generation,
     Uint8List secret,
+  ) => _create('create', run, generation, secret);
+
+  Future<Map<String, dynamic>> createRestoreCandidate(
+    String run,
+    String generation,
+    Uint8List secret,
+  ) => _create('createRestoreCandidate', run, generation, secret);
+
+  Future<Map<String, dynamic>> _create(
+    String method,
+    String run,
+    String generation,
+    Uint8List secret,
   ) async {
     try {
-      final result = await _call<Map>('create', {
+      final result = await _call<Map>(method, {
         'run': run,
         'generation': generation,
         'secret': secret,

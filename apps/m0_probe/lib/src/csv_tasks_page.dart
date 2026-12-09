@@ -1,0 +1,365 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'bootstrap.dart';
+import 'csv_preview_page.dart';
+import 'internal_ledger.dart';
+import 'restore_archive.dart';
+
+class CsvTasksPage extends StatefulWidget {
+  const CsvTasksPage({super.key, required this.ledger, required this.location});
+  final InternalLedger ledger;
+  final InternalLedgerLocation location;
+  @override
+  State<CsvTasksPage> createState() => _CsvTasksPageState();
+}
+
+class _CsvTasksPageState extends State<CsvTasksPage>
+    with WidgetsBindingObserver {
+  final _credential = TextEditingController();
+  final _password = TextEditingController();
+  LedgerUnlock _unlock = LedgerUnlock.password;
+  int? _version;
+  String? _target;
+  List<Map<String, dynamic>> _tasks = [];
+  bool _more = false;
+  bool _busy = false;
+  bool _picking = false;
+  bool _picked = false;
+  int _epoch = 0;
+  String? _message;
+  LedgerIdentity get _identity => widget.location.identity!;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && !_picking) {
+      setState(_lock);
+    }
+  }
+
+  void _lock() {
+    _epoch++;
+    _credential.clear();
+    _password.clear();
+    _picked = false;
+    _target = null;
+    _version = null;
+    _tasks = [];
+    _more = false;
+    _message = null;
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _lock();
+    _credential.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _run(Future<void> Function(int) work) async {
+    if (_busy) return;
+    final epoch = ++_epoch;
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      await work(epoch);
+    } catch (e) {
+      if (mounted && epoch == _epoch) {
+        _message = e is BootstrapFailure
+            ? e.message ?? e.code
+            : '无法完成操作，请重新核对原任务。';
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _check(int epoch) {
+    if (!mounted || _epoch != epoch) {
+      throw const BootstrapFailure('interrupted');
+    }
+  }
+
+  Uint8List _take(TextEditingController field) {
+    final bytes = Uint8List.fromList(utf8.encode(field.text));
+    field.clear();
+    return bytes;
+  }
+
+  Future<Map<String, dynamic>> _result(Future<BootstrapResult> future) async {
+    final reply = await future;
+    try {
+      reply.requireSuccess();
+      return reply.report;
+    } finally {
+      reply.clear();
+    }
+  }
+
+  Future<Map<String, dynamic>> _call(
+    Map<String, Object?> operation,
+    Uint8List input,
+  ) => _result(widget.ledger.csvImport(_identity, _unlock, operation, input));
+
+  Future<void> _load({bool next = false}) => _run((epoch) async {
+    final input = _take(_credential);
+    try {
+      final report = await _result(
+        widget.ledger.unlock(
+          widget.location,
+          _unlock,
+          Uint8List.fromList(input),
+          includeLedger: true,
+        ),
+      );
+      _check(epoch);
+      final version = report['schemaVersion'] as int;
+      _version = version;
+      if (version == 1) return;
+      final target = report['csvTargetId'] as String;
+      final page = await _call({
+        'kind': 'tasks',
+        'target': target,
+        if (next) 'after': _tasks.last['id'],
+      }, input);
+      _check(epoch);
+      if (page['target'] != target) {
+        throw const BootstrapFailure('csv_target_changed');
+      }
+      _target = target;
+      // 新一页仅保留当前页，重新核对总是回到第一页。
+      _tasks = List<Map<String, dynamic>>.from(page['tasks']);
+      _more = page['more'] as bool;
+    } finally {
+      input.fillRange(0, input.length, 0);
+    }
+  });
+
+  Future<void> _choose() => _run((epoch) async {
+    _credential.clear();
+    _password.clear();
+    _picked = false;
+    _picking = true;
+    try {
+      final selected = await archivePicker.invokeMethod<bool>('choose');
+      _check(epoch);
+      _picked = selected == true;
+    } finally {
+      _picking = false;
+    }
+  });
+
+  Future<void> _upgrade() => _run((epoch) async {
+    final local = _take(_credential);
+    final password = _take(_password);
+    RestoreArchive? copy;
+    try {
+      _picked = false;
+      copy = await RestoreArchive.copySelection(widget.ledger);
+      _check(epoch);
+      final combined = Uint8List(local.length + password.length)
+        ..setAll(0, local)
+        ..setAll(local.length, password);
+      final report = await _result(
+        widget.ledger.upgradeCsv(
+          _identity,
+          _unlock,
+          copy.directory,
+          copy.stage,
+          password.length,
+          combined,
+        ),
+      );
+      _check(epoch);
+      if (report['schemaVersion'] != 2 || report['csvTargetId'] is! String) {
+        throw const BootstrapFailure('invalid_response');
+      }
+      _version = 2;
+      _target = report['csvTargetId'] as String;
+      _message = '账簿已升级。';
+    } finally {
+      local.fillRange(0, local.length, 0);
+      password.fillRange(0, password.length, 0);
+      await copy?.discard();
+    }
+  });
+
+  Future<void> _change(Map<String, dynamic> task, {bool? paused}) => _run((
+    epoch,
+  ) async {
+    final id = task['id'];
+    final target = _target!;
+    final operation = <String, Object?>{
+      'kind': paused == null ? 'publish' : 'pause',
+      'target': target,
+      'task': id,
+      if (paused == null) 'first': task['nextRecord'] else 'paused': paused,
+    };
+    try {
+      final result = await _call(operation, _take(_credential));
+      _check(epoch);
+      final updated = result['task'] as Map<String, dynamic>;
+      if (updated['id'] != id || updated['targetId'] != target) {
+        throw const BootstrapFailure('selection_changed');
+      }
+      _tasks = [
+        for (final t in _tasks)
+          if (t['id'] == id) updated else t,
+      ];
+      if (paused == null) {
+        final receipt = result['batch'] as Map;
+        _message =
+            '第 ${receipt['firstRecord']}–${receipt['lastRecord']} 条已核对：导入 ${receipt['imported']} 条，跳过 ${receipt['skipped']} 条。';
+      }
+    } catch (_) {
+      if (mounted && epoch == _epoch) {
+        _tasks = [];
+        _target = null;
+        _version = null;
+      }
+      rethrow;
+    }
+  });
+
+  Future<void> _newPlan() async {
+    final target = _target!;
+    setState(_lock);
+    final registered = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => CsvPreviewPage(
+          ledger: widget.ledger,
+          location: widget.location,
+          importTarget: target,
+        ),
+      ),
+    );
+    if (mounted) {
+      setState(
+        () => _message = registered == null
+            ? '重新解锁可核对已登记任务及下一批起点。'
+            : '已登记任务 $registered。重新解锁后可发布第一批。',
+      );
+    }
+  }
+
+  Widget _secret(TextEditingController field, String label) => TextField(
+    controller: field,
+    enabled: !_busy,
+    obscureText: true,
+    autocorrect: false,
+    enableSuggestions: false,
+    enableIMEPersonalizedLearning: false,
+    onChanged: (_) => setState(() {}),
+    decoration: InputDecoration(labelText: label),
+  );
+  @override
+  Widget build(BuildContext context) {
+    final unlockedInput = !_busy && _credential.text.isNotEmpty;
+    return Scaffold(
+      appBar: AppBar(title: const Text('CSV 导入任务')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            const Text('内部验证仅使用合成 CSV。确认后，原文件内容会保存在本机加密账簿。'),
+            if (_message != null)
+              Semantics(liveRegion: true, child: Text(_message!)),
+            if (_busy) const LinearProgressIndicator(),
+            _secret(
+              _credential,
+              _unlock == LedgerUnlock.password ? '本地口令' : '恢复材料',
+            ),
+            TextButton(
+              onPressed: _busy
+                  ? null
+                  : () => setState(() {
+                      _credential.clear();
+                      _unlock = _unlock == LedgerUnlock.password
+                          ? LedgerUnlock.recovery
+                          : LedgerUnlock.password;
+                    }),
+              child: Text(
+                _unlock == LedgerUnlock.password ? '使用恢复材料' : '使用本地口令',
+              ),
+            ),
+            OutlinedButton(
+              onPressed: unlockedInput ? () => _load() : null,
+              child: const Text('核对账簿与任务'),
+            ),
+            if (_version == 1) ...[
+              const Text('首次导入前，请先在账簿中保存独立加密归档，再选择该文件核对并升级。'),
+              OutlinedButton(
+                onPressed: _busy ? null : _choose,
+                child: Text(_picked ? '重新选择备份' : '选择升级前备份'),
+              ),
+              if (_picked) ...[
+                _secret(_password, '独立归档口令'),
+                FilledButton(
+                  onPressed: unlockedInput && _password.text.isNotEmpty
+                      ? _upgrade
+                      : null,
+                  child: const Text('核对备份并升级'),
+                ),
+              ],
+            ],
+            if (_target != null) ...[
+              FilledButton(
+                onPressed: _busy ? null : _newPlan,
+                child: const Text('新建 CSV 导入任务'),
+              ),
+              if (_tasks.isEmpty) const Text('当前页没有已登记任务。'),
+              for (final task in _tasks) ...[
+                const Divider(),
+                SelectableText('任务 ${task['id']}'),
+                Text(
+                  '共 ${task['total']} 条 · 已导入 ${task['imported']} · 已跳过 ${task['skipped']}',
+                ),
+                if (task['state'] == 'complete')
+                  const Text('已全部处理')
+                else ...[
+                  Text(
+                    '下一批从第 ${task['nextRecord']} 条开始，每批最多 ${task['batchSize']} 条。',
+                  ),
+                  if (task['state'] == 'ready') ...[
+                    FilledButton(
+                      onPressed: unlockedInput ? () => _change(task) : null,
+                      child: const Text('发布下一批'),
+                    ),
+                    TextButton(
+                      onPressed: unlockedInput
+                          ? () => _change(task, paused: true)
+                          : null,
+                      child: const Text('暂停任务'),
+                    ),
+                  ] else
+                    OutlinedButton(
+                      onPressed: unlockedInput
+                          ? () => _change(task, paused: false)
+                          : null,
+                      child: const Text('继续已暂停任务'),
+                    ),
+                ],
+              ],
+              if (_more)
+                OutlinedButton(
+                  onPressed: unlockedInput ? () => _load(next: true) : null,
+                  child: const Text('下一页任务'),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

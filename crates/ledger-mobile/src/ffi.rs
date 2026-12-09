@@ -186,7 +186,7 @@ pub unsafe extern "C" fn radishledger_bootstrap_execute(
         || metadata_length == 0
         || metadata_length > MAX_INPUT
         || (secret.is_null() && secret_length != 0)
-        || secret_length > 1104
+        || secret_length > radishledger_core::bootstrap::MAX_INPUT_BYTES
         || output.is_null()
         || capacity < 128
     {

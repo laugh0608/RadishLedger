@@ -114,6 +114,8 @@ workflow 从 `.github/workflow-sources/pr-check.json` 显式生成常规 YAML；
 
 PR 文件检查针对合并候选的工作树；提交检查用 `merge-base(base, head)..head` 校验实际 PR 提交，避免 fork 历史或 GitHub 合成 merge commit 干扰。SHA 经环境变量传入，不将 PR 标题、分支名或正文插入 shell。手动检查不假装有 PR commit range。
 
+在 `Repo Hygiene` 中，检出完整历史后先按 PR 的 base 与 head 运行[二进制资产检查](agent-collaboration.md#二进制资产门禁)，失败即阻止该组件通过。只有这一步使用 PR 事件条件。后续完整仓库检查同时适用于 PR 和手动运行。
+
 新增语言实现时必须将对应真实组件接入聚合依赖和结果判定；仓库检查会阻断没有门禁的首个 Rust / Go / Dart 源文件或 manifest。首次接入同步修改检查器的组件契约、workflow、文档和负向回归。账务、加密、迁移、安全与真机证据仍按开发规范的风险矩阵取得，不能从文档门禁推定。
 
 required check 改名或拆分前，先让新 context 在真实候选产生并通过，再更新远端。治理变更同时复核脚本、模板、ADR 与实际远端设置，不能为通过 CI 放宽规则。
