@@ -253,14 +253,34 @@ class InternalLedger {
     String directory,
     String stage,
     int passwordBytes,
-    Uint8List input,
-  ) => _authenticated(
+    Uint8List input, {
+    required bool installUndo,
+  }) => _authenticated(
     {
-      'kind': 'upgradeCsvStorage',
+      'kind': installUndo ? 'upgradeCsvUndoStorage' : 'upgradeCsvStorage',
       'unlock': unlock.name,
       'input_directory': directory,
       'stage': stage,
       'archive_bytes': passwordBytes,
+    },
+    input,
+    expected,
+  );
+
+  Future<BootstrapResult> previewCsvUndo(
+    LedgerIdentity expected,
+    LedgerUnlock unlock,
+    String target,
+    String task,
+    Uint8List input, {
+    Map<String, dynamic>? cursor,
+  }) => _authenticated(
+    {
+      'kind': 'previewCsvUndo',
+      'unlock': unlock.name,
+      'target': target,
+      'task': task,
+      'cursor': cursor,
     },
     input,
     expected,

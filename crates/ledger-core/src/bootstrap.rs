@@ -133,6 +133,12 @@ pub enum Action {
         unlock: Unlock,
         operation: csv::import::Operation,
     },
+    PreviewCsvUndo {
+        unlock: Unlock,
+        target: String,
+        task: String,
+        cursor: Option<crate::csv_undo::PreviewCursor>,
+    },
     UpgradeCsvStorage {
         unlock: Unlock,
         input_directory: Option<PathBuf>,
@@ -860,6 +866,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         | Action::ReadEntries { unlock, .. }
         | Action::ReadMonth { unlock, .. }
         | Action::CsvImport { unlock, .. }
+        | Action::PreviewCsvUndo { unlock, .. }
         | Action::CsvReferences { unlock }
         | Action::PreviewCsv { unlock, .. } => {
             if request.expected_identity.is_none() || matches!(unlock, Unlock::System) {
@@ -966,6 +973,23 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
     }
     let root = b.root(&files, unlock, input)?;
     match request.action {
+        Action::PreviewCsvUndo {
+            target,
+            task,
+            cursor,
+            ..
+        } => {
+            let store = b.open_local_query(&files, &root)?;
+            if store.fixture_digest()?.is_some() {
+                return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
+            }
+            store.local_csv_storage()?;
+            let page = store.csv_undo_preview_page(&target, &task, cursor)?;
+            return Ok(Reply::public(json!({
+                "vault":b.vault,"device":b.device,"ready":true,
+                "target":target,"task":task,"preview":page
+            })));
+        }
         Action::ReadEntries {
             index, sequence, ..
         } => {

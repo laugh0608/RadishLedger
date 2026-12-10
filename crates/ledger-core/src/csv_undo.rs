@@ -1,7 +1,9 @@
 //! M0-E 受限撤销候选；只处理现有平坦交易模型，不提供通用依赖推断。
+use crate::domain::EventKind;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Restriction {
     Pending,
     Skipped,
@@ -10,6 +12,35 @@ pub enum Restriction {
     DependentHistory,
     Deleted,
     AlreadyUndone,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreviewCursor {
+    pub(crate) after_record: usize,
+    pub(crate) sequence: i64,
+    pub(crate) next_import_record: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OriginalEntry {
+    pub kind: EventKind,
+    pub business_date: String,
+    pub amount_minor: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PreviewRecord {
+    pub record: usize,
+    pub original: Option<OriginalEntry>,
+    pub restriction: Option<Restriction>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PreviewPage {
+    pub rows: Vec<PreviewRecord>,
+    pub next: Option<PreviewCursor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

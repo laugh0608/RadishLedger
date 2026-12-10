@@ -611,6 +611,65 @@ fn pending_and_skipped_rows_are_excluded_and_shared_references_are_retained() {
 }
 
 #[test]
+fn mobile_preview_pages_are_bounded_and_reject_changed_facts_or_import_progress() {
+    let (directory, key, mut store) = database_v3();
+    let text = HEADER.to_owned() + &ONE.replace("src-1", "").repeat(22);
+    let plan = prepare(&store, text.as_bytes(), &mapping(), &no_cancel()).unwrap();
+    let mut decisions = vec![Decision::Skip; 22];
+    decisions[0] = Decision::Import;
+    let import = store
+        .save_csv_task(&id(900), &plan, &decisions, 1, &no_cancel())
+        .unwrap();
+    let publish = |store: &mut Store, first| {
+        store
+            .publish_csv_batch(&import.target_id, &import.id, first, &no_cancel())
+            .unwrap()
+    };
+    for first in [1, 2] {
+        publish(&mut store, first);
+    }
+    let read = Store::open_readonly(&directory.path().join("undo.db"), &key).unwrap();
+    let page = |cursor| read.csv_undo_preview_page(&import.target_id, &import.id, cursor);
+    let before = read.content_digest().unwrap();
+    let first = page(None).unwrap();
+    assert_eq!(first.rows.len(), 20);
+    assert_eq!(first.rows[0].restriction, None);
+    assert_eq!(first.rows[0].original.as_ref().unwrap().amount_minor, "100");
+    assert_eq!(first.rows[1].restriction, Some(Restriction::Skipped));
+    assert!(first.rows[1].original.is_none());
+    assert_eq!(first.rows[19].restriction, Some(Restriction::Pending));
+    let second = page(first.next).unwrap();
+    assert_eq!(
+        second.rows.iter().map(|row| row.record).collect::<Vec<_>>(),
+        [21, 22]
+    );
+    assert!(second.next.is_none());
+    assert_eq!(read.content_digest().unwrap(), before);
+    assert_eq!(count(&read, "csv_undo_tasks"), 0);
+
+    let first = page(None).unwrap();
+    let sequence = store.sequence().unwrap();
+    publish(&mut store, 3);
+    assert_eq!(store.sequence().unwrap(), sequence);
+    assert_eq!(page(first.next).err().unwrap().code, "csv_undo_stale");
+
+    let first = page(None).unwrap();
+    let mut original = original_event(&store, &import, 1);
+    original.amount_minor = "200".into();
+    edit(&mut store, &import, 1, 1000, Some(original));
+    assert_eq!(page(first.next).err().unwrap().code, "csv_undo_stale");
+    let current = page(None).unwrap();
+    assert_eq!(
+        current.rows[0].restriction,
+        Some(Restriction::ChangedRevision)
+    );
+    assert_eq!(
+        current.rows[0].original.as_ref().unwrap().amount_minor,
+        "100"
+    );
+}
+
+#[test]
 fn original_receipt_never_redeletes_explicitly_restored_revision() {
     let (_dir, _key, mut store) = database_v3();
     let import = imported(&mut store, &(HEADER.to_owned() + ONE), 1);

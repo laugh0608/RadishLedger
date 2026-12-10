@@ -769,4 +769,10 @@ CSV 字节与映射走现有薄桥接的有界内存通道，逐项校验文件�
 
 ### 8.18 普通账簿 `2 → 3` 宿主受控升级
 
-普通账簿入口使用 `upgradeCsvUndoStorage`。请求沿用 `expected_identity`、`unlock`、`stage`、可选的 `input_directory` 与 `archive_bytes`。通过既有秘密通道传递本地解锁材料及独立归档口令，暂存目录使用 `source.rla` 密文。核心先认证并核对普通 `2` 版的 `0.1` 归档，再将原库升级为 `3` 并返回原 `csvTargetId`。普通解锁可在未取得升级回执时核对真实布局及目标。Android 的版本 `2 → 3` 确认与撤销交互待接入。[升级契约](../data-portability.md#14-android-普通账簿-csv-受限撤销接入评审) · [宿主升级验收](../validation/portability-cases.md#530-普通账簿-2--3-受控升级宿主验收)
+普通账簿入口使用 `upgradeCsvUndoStorage`。请求沿用 `expected_identity`、`unlock`、`stage`、可选的 `input_directory` 与 `archive_bytes`。通过既有秘密通道传递本地解锁材料及独立归档口令，暂存目录使用 `source.rla` 密文。核心先认证并核对普通 `2` 版的 `0.1` 归档，再将原库升级为 `3` 并返回原 `csvTargetId`。普通解锁可在未取得升级回执时核对真实布局及目标。[升级契约](../data-portability.md#14-android-普通账簿-csv-受限撤销接入评审) · [宿主升级验收](../validation/portability-cases.md#530-普通账簿-2--3-受控升级宿主验收)
+
+### 8.19 Android 普通账簿受控升级与撤销预览
+
+在普通 `2` 版账簿中先新建并回读认证独立归档。进入「CSV 导入任务」核对账簿，通过系统选择器选回备份，用本地口令或恢复材料加独立归档口令确认「核对备份并升到版本 3」。Flutter 核对 Rust 返回的原导入目标，清除旧任务页。重新解锁可以核对任务和已提交的导入批次回执。
+
+普通 `3` 版原任务提供「查看受限撤销预览」。薄桥接动作 `previewCsvUndo` 以原账簿和设备身份、导入目标、原任务以及可选分页游标打开只读连接。返回原 CSV 记录号、已导入行的原业务日期和金额，以及 Rust 判定的资格或限制。每页最多 20 条，游标同时约束账务序号和处理进度。切后台、退出预览或目标变化时收起相应结果。[预览契约](../data-portability.md#14-android-普通账簿-csv-受限撤销接入评审) · [Android 验收](../validation/portability-cases.md#531-android-普通账簿受控升级与撤销预览)

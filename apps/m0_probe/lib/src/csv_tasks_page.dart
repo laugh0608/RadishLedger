@@ -8,6 +8,7 @@ import 'bootstrap_selection.dart';
 import 'csv_preview_page.dart';
 import 'internal_ledger.dart';
 import 'restore_archive.dart';
+import 'restored_facts.dart' show restoredMoney;
 
 class CsvTasksPage extends StatefulWidget {
   const CsvTasksPage({super.key, required this.ledger, required this.location});
@@ -21,10 +22,13 @@ class _CsvTasksPageState extends State<CsvTasksPage>
     with WidgetsBindingObserver {
   final _credential = TextEditingController();
   final _password = TextEditingController();
+  final _scroll = ScrollController();
   LedgerUnlock _unlock = LedgerUnlock.password;
   int? _version;
   String? _target;
   List<Map<String, dynamic>> _tasks = [];
+  String? _undoTask;
+  Map<String, dynamic>? _undoPage;
   bool _more = false;
   bool _busy = false;
   bool _picking = false;
@@ -63,6 +67,8 @@ class _CsvTasksPageState extends State<CsvTasksPage>
     _target = null;
     _version = null;
     _tasks = [];
+    _undoTask = null;
+    _undoPage = null;
     _more = false;
     _message = null;
   }
@@ -81,6 +87,7 @@ class _CsvTasksPageState extends State<CsvTasksPage>
     _lock();
     _credential.dispose();
     _password.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -198,6 +205,10 @@ class _CsvTasksPageState extends State<CsvTasksPage>
         );
       }
       final version = report['schemaVersion'] as int;
+      if (version != _version) {
+        _picked = false;
+        _password.clear();
+      }
       _version = version;
       if (version == 1) return;
       final target = report['csvTargetId'] as String;
@@ -242,6 +253,8 @@ class _CsvTasksPageState extends State<CsvTasksPage>
   });
 
   Future<void> _upgrade() => _run((epoch) async {
+    final installUndo = _version == 2;
+    final originalTarget = _target;
     final local = _take(_credential);
     final password = _take(_password);
     RestoreArchive? copy;
@@ -249,6 +262,13 @@ class _CsvTasksPageState extends State<CsvTasksPage>
       _picked = false;
       copy = await RestoreArchive.copySelection(widget.ledger);
       _check(epoch);
+      if (installUndo) {
+        // 先撤下旧任务。即使调用结果丢失，也从重新核对原账簿恢复。
+        _version = null;
+        _target = null;
+        _tasks = [];
+        _more = false;
+      }
       final combined = Uint8List(local.length + password.length)
         ..setAll(0, local)
         ..setAll(local.length, password);
@@ -260,21 +280,67 @@ class _CsvTasksPageState extends State<CsvTasksPage>
           copy.stage,
           password.length,
           combined,
+          installUndo: installUndo,
         ),
       );
       _check(epoch);
-      if (report['schemaVersion'] != 2 || report['csvTargetId'] is! String) {
+      final version = installUndo ? 3 : 2;
+      final target = report['csvTargetId'];
+      if (report['schemaVersion'] != version ||
+          !BootstrapSelection.validIdentity(target) ||
+          (installUndo && target != originalTarget)) {
         throw const BootstrapFailure('invalid_response');
       }
-      _version = 2;
-      _target = report['csvTargetId'] as String;
-      _message = '账簿已升级。';
+      if (installUndo) {
+        _message = '账簿已升级到版本 3。请重新解锁，核对原任务与批次回执。';
+        if (_scroll.hasClients) _scroll.jumpTo(0);
+      } else {
+        _version = version;
+        _target = target as String;
+        _message = '账簿已升级。';
+      }
     } finally {
       local.fillRange(0, local.length, 0);
       password.fillRange(0, password.length, 0);
       await copy?.discard();
     }
   });
+
+  Future<void> _previewUndo(String task, {Map<String, dynamic>? cursor}) =>
+      _run((epoch) async {
+        final target = _target!;
+        final input = _take(_credential);
+        try {
+          final result = await _result(
+            widget.ledger.previewCsvUndo(
+              _identity,
+              _unlock,
+              target,
+              task,
+              input,
+              cursor: cursor,
+            ),
+          );
+          _check(epoch);
+          if (result['target'] != target || result['task'] != task) {
+            throw const BootstrapFailure('selection_changed');
+          }
+          _undoPage = result['preview'] as Map<String, dynamic>;
+          _undoTask = task;
+          if (_scroll.hasClients) _scroll.jumpTo(0);
+        } on BootstrapFailure catch (error) {
+          if (mounted &&
+              epoch == _epoch &&
+              (error.code == 'csv_undo_stale' ||
+                  error.code == 'selection_changed' ||
+                  error.code == 'csv_target_changed')) {
+            _undoPage = null;
+          }
+          rethrow;
+        } finally {
+          input.fillRange(0, input.length, 0);
+        }
+      });
 
   Future<void> _change(
     Map<String, dynamic> task, {
@@ -431,10 +497,15 @@ class _CsvTasksPageState extends State<CsvTasksPage>
     final last = min(task['total'] as int, first + batchSize - 1);
     final state = task['state'];
     return [
-      if (selected && first > 1)
+      if ((selected || _version == 3) && first > 1)
         OutlinedButton(
           onPressed: enabled ? () => _reviewReceipt(task) : null,
           child: const Text('核对批次回执'),
+        ),
+      if (!selected && _version == 3)
+        OutlinedButton(
+          onPressed: enabled ? () => _previewUndo(task['id'] as String) : null,
+          child: const Text('查看受限撤销预览'),
         ),
       if (state == 'complete')
         const Text('已全部处理')
@@ -460,17 +531,82 @@ class _CsvTasksPageState extends State<CsvTasksPage>
     ];
   }
 
+  Widget _undoRecord(Map<String, dynamic> row) {
+    final original = row['original'] as Map<String, dynamic>?;
+    final restriction = switch (row['restriction']) {
+      null => '可撤销',
+      'pending' => '尚未处理',
+      'skipped' => '导入时已跳过',
+      'changed_revision' => '账务已有后续修改',
+      'conflict_candidates' => '有待处理的冲突候选',
+      'dependent_history' => '存在后续修订记录',
+      'deleted' => '该笔账务已删除',
+      'already_undone' => '该笔账务已撤销',
+      _ => '当前版本无法识别受限原因',
+    };
+    final kind = switch (original?['kind']) {
+      'income' => '收入',
+      'expense' => '支出',
+      'transfer' => '转账',
+      'refund' => '退款',
+      _ => '其他交易',
+    };
+    final detail = original == null
+        ? null
+        : '${original['businessDate']} · $kind · ${restoredMoney(original['amountMinor'] as String)}';
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text('第 ${row['record']} 条 · $restriction'),
+      subtitle: detail == null ? null : Text(detail),
+    );
+  }
+
+  List<Widget> _undoPreview(String task, bool enabled) {
+    final page = _undoPage;
+    final next = page?['next'] as Map<String, dynamic>?;
+    return [
+      OutlinedButton(
+        onPressed: _busy
+            ? null
+            : () => setState(() {
+                _credential.clear();
+                _undoTask = null;
+                _undoPage = null;
+                _message = null;
+              }),
+        child: const Text('返回导入任务'),
+      ),
+      SelectableText('原任务 $task'),
+      const Text('预览按原 CSV 记录号显示导入时的内容及当前撤销资格。'),
+      if (page != null)
+        for (final row in (page['rows'] as List).cast<Map<String, dynamic>>())
+          _undoRecord(row),
+      if (next != null)
+        OutlinedButton(
+          onPressed: enabled ? () => _previewUndo(task, cursor: next) : null,
+          child: const Text('下一页记录'),
+        ),
+      OutlinedButton(
+        onPressed: enabled ? () => _previewUndo(task) : null,
+        child: const Text('重新核对预览'),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final selected = _selection != null;
     final unlockedInput = !_busy && (selected || _credential.text.isNotEmpty);
+    final undoTask = _undoTask;
     return Scaffold(
-      appBar: AppBar(title: const Text('CSV 导入任务')),
+      appBar: AppBar(title: Text(undoTask == null ? 'CSV 导入任务' : '受限撤销预览')),
       body: SafeArea(
         child: ListView(
+          controller: _scroll,
           padding: const EdgeInsets.all(20),
           children: [
-            const Text('内部验证仅使用合成 CSV。确认后，原文件内容会保存在本机加密账簿。'),
+            if (undoTask == null)
+              const Text('内部验证仅使用合成 CSV。确认后，原文件内容会保存在本机加密账簿。'),
             if (_message != null)
               Semantics(liveRegion: true, child: Text(_message!)),
             if (_busy) const LinearProgressIndicator(),
@@ -493,12 +629,21 @@ class _CsvTasksPageState extends State<CsvTasksPage>
                 ),
               ),
             ],
-            OutlinedButton(
-              onPressed: unlockedInput ? () => _load() : null,
-              child: const Text('核对账簿与任务'),
-            ),
-            if (_version == 1) ...[
-              const Text('首次导入前，请先在账簿中保存独立加密归档，再选择该文件核对并升级。'),
+            if (undoTask != null)
+              ..._undoPreview(undoTask, unlockedInput)
+            else
+              OutlinedButton(
+                onPressed: unlockedInput ? () => _load() : null,
+                child: const Text('核对账簿与任务'),
+              ),
+            if (!selected &&
+                undoTask == null &&
+                (_version == 1 || _version == 2)) ...[
+              Text(
+                _version == 1
+                    ? '首次导入前，请先在账簿中保存独立加密归档，再选择该文件核对并升级。'
+                    : '启用撤销预览需要将当前账簿从版本 2 升到版本 3。请先保存反映当前账簿和导入进度的独立加密归档。',
+              ),
               OutlinedButton(
                 onPressed: _busy ? null : _choose,
                 child: Text(_picked ? '重新选择备份' : '选择升级前备份'),
@@ -509,11 +654,11 @@ class _CsvTasksPageState extends State<CsvTasksPage>
                   onPressed: unlockedInput && _password.text.isNotEmpty
                       ? _upgrade
                       : null,
-                  child: const Text('核对备份并升级'),
+                  child: Text(_version == 1 ? '核对备份并升级' : '核对备份并升到版本 3'),
                 ),
               ],
             ],
-            if (_target != null) ...[
+            if (undoTask == null && _target != null) ...[
               FilledButton(
                 onPressed: _busy ? null : _newPlan,
                 child: const Text('新建 CSV 导入任务'),

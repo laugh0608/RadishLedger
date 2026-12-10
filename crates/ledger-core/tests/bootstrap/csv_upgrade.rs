@@ -345,6 +345,17 @@ fn csv_undo_upgrade_preserves_completed_and_paused_imports_across_process_death(
     assert_eq!(state["book"]["balancesMinor"][id(1)], "8362");
     assert_eq!(state["lastSaveCommitted"], true);
     let before = inspect();
+    let preview = |task: &str, target: &Value| json!({"kind":"previewCsvUndo","unlock":"password","target":target,"task":task});
+    assert_eq!(
+        finish(process(
+            preview(&completed, &target),
+            &identity,
+            None,
+            local
+        ))
+        .0["error"]["code"],
+        "unsupported_schema"
+    );
     let original = root.join(format!("m0c-{run}"));
     let wraps = std::fs::read(original.join("bootstrap.json")).unwrap();
     let receipt = std::fs::read(original.join("save-attempt.json")).unwrap();
@@ -385,6 +396,31 @@ fn csv_undo_upgrade_preserves_completed_and_paused_imports_across_process_death(
     let retried = invoke(action, &combined);
     assert_eq!(retried["schemaVersion"], 3);
     assert_eq!(retried["csvTargetId"], target);
+    let before_preview = inspect();
+    for (expected, target, code) in [
+        (Value::Null, target.clone(), "invalid_action"),
+        (json!([id(61), id(62)]), target.clone(), "selection_changed"),
+        (identity.clone(), json!(id(63)), "csv_target_changed"),
+    ] {
+        let result = finish(process(
+            preview(&completed, &target),
+            &expected,
+            None,
+            local,
+        ));
+        assert_eq!(result.0["error"]["code"], code);
+    }
+    let page = invoke(preview(&pending, &target), local);
+    assert_eq!(page["target"], target);
+    assert_eq!(page["task"], pending);
+    assert_eq!(page["preview"]["rows"][0]["restriction"], Value::Null);
+    assert_eq!(page["preview"]["rows"][0]["original"]["amountMinor"], "101");
+    assert_eq!(page["preview"]["rows"][1]["restriction"], "pending");
+    assert_eq!(page["preview"]["next"], Value::Null);
+    let after_preview = inspect();
+    for field in ["audit", "contentDigest"] {
+        assert_eq!(after_preview[field], before_preview[field]);
+    }
     assert_eq!(
         finish(process(old_upgrade, &identity, None, &combined)).0["error"]["code"],
         "unsupported_schema"

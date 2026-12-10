@@ -1,7 +1,10 @@
 //! 撤销任务、原身份恢复和有界删除批次；复用正常账务写入与 SQLCipher 事务。
 use super::*;
 use crate::csv_import::check_cancelled;
-use crate::csv_undo::{Batch, Origin, Preview, Restriction, Row, State, Task, TaskRow};
+use crate::csv_undo::{
+    Batch, Origin, OriginalEntry, Preview, PreviewCursor, PreviewPage, PreviewRecord, Restriction,
+    Row, State, Task, TaskRow,
+};
 use csv_store::{MAX_BATCH, check_target, decode_write, encode, index, read_task};
 use std::sync::atomic::AtomicBool;
 
@@ -61,7 +64,13 @@ fn check_schema(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn inspect_row(tx: &Transaction<'_>, task: &str, record: usize) -> Result<(Row, Option<Origin>)> {
+struct InspectedRow {
+    row: Row,
+    origin: Option<Origin>,
+    original: Option<Event>,
+}
+
+fn inspect_row(tx: &Transaction<'_>, task: &str, record: usize) -> Result<InspectedRow> {
     let (row_id, intent, outcome, source_id): (String, Option<String>, String, Option<String>) = tx
         .query_row(
             "SELECT row_id,intent,outcome,source_id FROM csv_rows WHERE task_id=?1 AND record=?2",
@@ -85,7 +94,11 @@ fn inspect_row(tx: &Transaction<'_>, task: &str, record: usize) -> Result<(Row, 
         _ => return Err(corrupt()),
     }
     if row.restriction.is_some() {
-        return Ok((row, None));
+        return Ok(InspectedRow {
+            row,
+            origin: None,
+            original: None,
+        });
     }
     let write = original.ok_or_else(corrupt)?;
     for id in [&write.operation_id, &write.event_id, &write.revision_id] {
@@ -153,15 +166,16 @@ fn inspect_row(tx: &Transaction<'_>, task: &str, record: usize) -> Result<(Row, 
     } else {
         None
     };
-    Ok((
+    Ok(InspectedRow {
         row,
-        Some(Origin {
+        origin: Some(Origin {
             record,
             row_id,
             event_id: write.event_id,
             revision_id: write.revision_id,
         }),
-    ))
+        original: Some(fact),
+    })
 }
 
 fn read_undo(connection: &Connection, id: &str) -> Result<Task> {
@@ -299,7 +313,7 @@ impl Store {
         let mut rows = Vec::with_capacity(import.total);
         for record in 1..=import.total {
             check_cancelled(cancelled)?;
-            rows.push(inspect_row(&tx, import_task_id, record)?.0);
+            rows.push(inspect_row(&tx, import_task_id, record)?.row);
             observe(record)?;
         }
         check_cancelled(cancelled)?;
@@ -309,6 +323,53 @@ impl Store {
             import_task_id: import_task_id.into(),
             rows,
         })
+    }
+
+    pub(crate) fn csv_undo_preview_page(
+        &self,
+        target_id: &str,
+        import_task_id: &str,
+        cursor: Option<PreviewCursor>,
+    ) -> Result<PreviewPage> {
+        const PAGE_ROWS: usize = 20;
+        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
+        check_schema(&tx)?;
+        check_target(&tx, target_id)?;
+        let import = read_task(&tx, import_task_id)?;
+        let sequence = read_sequence(&tx)?;
+        let after = match cursor {
+            None => 0,
+            Some(cursor)
+                if cursor.sequence == sequence
+                    && cursor.next_import_record == import.next_record
+                    && (1..import.total).contains(&cursor.after_record) =>
+            {
+                cursor.after_record
+            }
+            Some(_) => return Err(stale()),
+        };
+        let end = (after + PAGE_ROWS).min(import.total);
+        let rows = (after + 1..=end)
+            .map(|record| {
+                let inspected = inspect_row(&tx, import_task_id, record)?;
+                Ok(PreviewRecord {
+                    record,
+                    original: inspected.original.map(|event| OriginalEntry {
+                        kind: event.kind,
+                        business_date: event.business_date,
+                        amount_minor: event.amount_minor,
+                    }),
+                    restriction: inspected.row.restriction,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let next = (end < import.total).then_some(PreviewCursor {
+            after_record: end,
+            sequence,
+            next_import_record: import.next_record,
+        });
+        tx.commit().map_err(db_error)?;
+        Ok(PreviewPage { rows, next })
     }
 
     /// records 是严格升序的显式确认集合；任务与每条删除身份先持久化，再逐批发布。
@@ -379,8 +440,8 @@ impl Store {
         // 登记也核对前置条件；后续提交仍再次核对，登记不等于授权未来版本。
         for origin in &origins {
             check_cancelled(cancelled)?;
-            let (row, current) = inspect_row(&tx, &preview.import_task_id, origin.record)?;
-            if row.restriction.is_some() || current.as_ref() != Some(origin) {
+            let current = inspect_row(&tx, &preview.import_task_id, origin.record)?;
+            if current.row.restriction.is_some() || current.origin.as_ref() != Some(origin) {
                 return Err(stale());
             }
         }
@@ -534,14 +595,17 @@ impl Store {
         let batch_rows = &rows[first_ordinal - 1..last_ordinal];
         for row in batch_rows {
             check_cancelled(cancelled)?;
-            let (current, origin) = inspect_row(&tx, &task.import_task_id, row.record)?;
+            let current = inspect_row(&tx, &task.import_task_id, row.record)?;
             let expected = Origin {
                 record: row.record,
                 row_id: row.row_id.clone(),
                 event_id: row.event_id.clone(),
                 revision_id: row.original_revision_id.clone(),
             };
-            if row.deleted || current.restriction.is_some() || origin.as_ref() != Some(&expected) {
+            if row.deleted
+                || current.row.restriction.is_some()
+                || current.origin.as_ref() != Some(&expected)
+            {
                 return Err(stale());
             }
         }
