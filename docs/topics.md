@@ -47,7 +47,7 @@ R01–R12 的原定义保持唯一来源；本表是归属映射，不改变 MVP
 | 接续项 | 牵头 / 协同 | 标准与证据入口 |
 | --- | --- | --- |
 | 已选账簿 CSV 与跨代归档 | 数据交换、归档与迁移，账务与本地存储协同 | [分段归档契约](data-portability.md#415-已选恢复账簿的-csv-历史归档契约) · [Android 登记与空目标恢复](validation/portability-cases.md#526-android-已选账簿-csv-持久登记与独立恢复) · [Android 首批与回执恢复](validation/portability-cases.md#527-android-已选账簿-csv-首批发布与回执恢复) · [Android 暂停续跑与多批回执](validation/portability-cases.md#528-android-已选账簿-csv-暂停与续跑) |
-| E-CSV 受限撤销 E07 | 数据交换、归档与迁移；账务、隐私协同 | [E 案例](validation/portability-cases.md#2-csv-输入批次与导出)、[局部验证入口](validation/portability-cases.md#53-e-csv-受限撤销候选)及[current](status/current.md#接下来的事项)：原修订重检、备注编辑竞争、取消 / 强杀恢复、重复撤销与重导防复活；尚不能判定的依赖保持阻塞 |
+| E-CSV 受限撤销 E07 | 数据交换、归档与迁移，账务和隐私协同 | [Android 普通账簿接入评审](data-portability.md#14-android-普通账簿-csv-受限撤销接入评审) · [宿主 E07](validation/portability-cases.md#53-e-csv-受限撤销候选) · [升级与移动验收计划](validation/portability-cases.md#529-android-普通账簿-csv-受限撤销验收计划) |
 | E-SNAPSHOT 最小一致快照 | 数据交换、归档与迁移；账务 / 同步协同 | [只读候选](validation/portability-cases.md#54-e-snapshot-最小一致逻辑快照候选)、原 E 任务表与 current；保全事实、修订、候选、删除、来源、原意图及导入 / 撤销任务，不把摘要或原 DB 文件当归档 |
 | E-CONTAINER 与 E-RESTORE | 数据交换、归档与迁移，隐私与本地可靠性协同 | [容器和保存约束](data-portability.md#32-认证容器与资源约束) · [候选库准备与活动切换](data-portability.md#41-恢复任务与活动切换) · [Android 再次归档及空目标恢复](validation/portability-cases.md#515-android-已选账簿写入与再次归档) |
 | Android 内部账簿与普通收支 | 移动端体验与核心接入，账务与隐私主线协同 | [创建与重开](development/mobile-core-prototype.md#8-android-内部账簿的创建与重开) · [首笔收支、编辑与删除](development/mobile-core-prototype.md#81-内部账簿首笔收支) · [流水分页](development/mobile-core-prototype.md#84-普通收支的完整流水) · [业务月份汇总](development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计) |
