@@ -6,6 +6,6 @@ Android 内部账簿通过 `--dart-define=RADISH_INTERNAL_LEDGER=true` 进入，
 
 有设备认证时，可在暂存核对后准备受保护的候选账簿，从恢复入口重新解锁。可切换的候选须由用户确认后才进入活动槽。`0.3` 恢复出的候选只供核对账务和 CSV 历史。已选账簿经系统认证后可继续记账、查询，并按本段任务状态保存 `0.2` 或 `0.3` 归档。[条件切换](../../docs/development/mobile-core-prototype.md#89-核对并确认切换活动账簿) · [分段归档恢复](../../docs/development/mobile-core-prototype.md#814-android-csv-分段归档恢复核对)
 
-普通账簿及已选恢复账簿提供「预览 CSV 导入」。通过系统文件选择器读取合成 CSV，显式映射列和已有引用，查看逐行结果、错误及文件内的来源提示。凭独立备份升至 1008 的已选活动账簿还可进入「CSV 导入任务」，经系统认证核对继承历史、登记任务、发布首批及在重开后取回原回执。[CSV 预览](../../docs/development/mobile-core-prototype.md#811-android-csv-只读导入预览) · [已选账簿首批发布](../../docs/development/mobile-core-prototype.md#816-android-已选账簿的-csv-首批发布与回执恢复)
+普通账簿及已选恢复账簿提供「预览 CSV 导入」。通过系统文件选择器读取合成 CSV，显式映射列和已有引用，查看逐行结果、错误及文件内的来源提示。凭独立备份升至 1008 的已选活动账簿还可进入「CSV 导入任务」，经系统认证核对继承历史、登记任务、分批发布、暂停续跑及核对各批原回执。[CSV 预览](../../docs/development/mobile-core-prototype.md#811-android-csv-只读导入预览) · [已选账簿暂停续跑](../../docs/development/mobile-core-prototype.md#817-android-已选账簿的-csv-暂停与续跑)
 
 契约、锁定工具链、构建 / 运行入口、许可与清理见[正式实验说明](../../docs/development/mobile-core-prototype.md)。实际结果与阶段门槛见[当前状态](../../docs/status/current.md)，native 许可通过 pubspec asset 随包保留。

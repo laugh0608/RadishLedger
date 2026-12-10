@@ -234,13 +234,6 @@ pub(super) fn run(
     }
     #[cfg(not(target_os = "ios"))]
     if let Operation::CsvImport { operation } = &operation {
-        #[cfg(target_os = "android")]
-        if matches!(operation, csv::import::Operation::Pause { .. }) {
-            return Err(crate::CoreError::new(
-                "unsupported_selected_csv_operation",
-                "此入口暂不支持暂停或继续 CSV 任务",
-            ));
-        }
         return restore_selection::with_selected(directory, candidate, selection, |registration| {
             registration.with_store(
                 directory,

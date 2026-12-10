@@ -310,9 +310,20 @@ class _CsvTasksPageState extends State<CsvTasksPage>
         if (receipt['firstRecord'] != firstRecord) {
           throw const BootstrapFailure('invalid_response');
         }
+        final range = _recordRange(
+          firstRecord as int,
+          receipt['lastRecord'] as int,
+        );
         final status = receipt['replayed'] == true ? '已取回原回执' : '已发布';
         _message =
-            '第 ${receipt['firstRecord']}–${receipt['lastRecord']} 条$status。导入 ${receipt['imported']} 条，跳过 ${receipt['skipped']} 条。';
+            '$range$status。导入 ${receipt['imported']} 条，跳过 ${receipt['skipped']} 条。';
+      } else if (selection != null) {
+        _message = switch (updated['state']) {
+          'cancelled' => '任务已暂停。已提交记录保留。',
+          'ready' => '任务已恢复为就绪。请确认后发布下一批。',
+          'complete' => '任务已全部处理。',
+          _ => throw const BootstrapFailure('invalid_response'),
+        };
       }
       _tasks = [
         for (final t in _tasks)
@@ -329,10 +340,12 @@ class _CsvTasksPageState extends State<CsvTasksPage>
             (error is! BootstrapFailure ||
                 error.code == 'invalid_response' ||
                 error.code == 'csv_batch_committed')) {
-          throw const BootstrapFailure(
-            'csv_batch_unconfirmed',
+          throw BootstrapFailure(
+            'csv_change_unconfirmed',
             null,
-            '首批发布结果待核对。请重新核对原任务，再按首批起点重试。',
+            paused == null
+                ? '第 $firstRecord 条起的批次结果待核对。请重新核对原任务及该批回执。'
+                : '任务状态待核对。请重新打开原任务查看暂停状态和下一批起点。',
           );
         }
       }
@@ -341,6 +354,41 @@ class _CsvTasksPageState extends State<CsvTasksPage>
       input?.fillRange(0, input.length, 0);
     }
   });
+
+  String _recordRange(int first, int last) =>
+      first == last ? '第 $first 条' : '第 $first–$last 条';
+
+  Future<void> _reviewReceipt(Map<String, dynamic> task) async {
+    final epoch = _epoch;
+    final processed = (task['nextRecord'] as int) - 1;
+    final batchSize = task['batchSize'] as int;
+    final batchCount = (processed + batchSize - 1) ~/ batchSize;
+    final first = await showModalBottomSheet<int>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheet) => Column(
+        children: [
+          const ListTile(title: Text('选择已处理的批次')),
+          Expanded(
+            child: ListView.builder(
+              itemCount: batchCount,
+              itemBuilder: (_, index) {
+                final start = index * batchSize + 1;
+                final end = min(start + batchSize - 1, processed);
+                return ListTile(
+                  title: Text(_recordRange(start, end)),
+                  onTap: () => Navigator.pop(sheet, start),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+    if (mounted && epoch == _epoch && first != null) {
+      await _change(task, first: first);
+    }
+  }
 
   Future<void> _newPlan() async {
     final target = _target!;
@@ -375,6 +423,43 @@ class _CsvTasksPageState extends State<CsvTasksPage>
     onChanged: (_) => setState(() {}),
     decoration: InputDecoration(labelText: label),
   );
+
+  List<Widget> _taskActions(Map<String, dynamic> task, bool enabled) {
+    final selected = _selection != null;
+    final first = task['nextRecord'] as int;
+    final batchSize = task['batchSize'] as int;
+    final last = min(task['total'] as int, first + batchSize - 1);
+    final state = task['state'];
+    return [
+      if (selected && first > 1)
+        OutlinedButton(
+          onPressed: enabled ? () => _reviewReceipt(task) : null,
+          child: const Text('核对批次回执'),
+        ),
+      if (state == 'complete')
+        const Text('已全部处理')
+      else
+        Text('下一批从第 $first 条开始，每批最多 $batchSize 条。'),
+      if (state == 'ready') ...[
+        if (selected) Text('本批处理${_recordRange(first, last)}。'),
+        FilledButton(
+          onPressed: enabled ? () => _change(task) : null,
+          child: Text(selected && first == 1 ? '发布首批' : '发布下一批'),
+        ),
+        TextButton(
+          onPressed: enabled ? () => _change(task, paused: true) : null,
+          child: const Text('暂停任务'),
+        ),
+      ] else if (state == 'cancelled') ...[
+        if (selected) const Text('任务已暂停'),
+        OutlinedButton(
+          onPressed: enabled ? () => _change(task, paused: false) : null,
+          child: const Text('继续已暂停任务'),
+        ),
+      ],
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final selected = _selection != null;
@@ -440,50 +525,7 @@ class _CsvTasksPageState extends State<CsvTasksPage>
                 Text(
                   '共 ${task['total']} 条 · 已导入 ${task['imported']} · 已跳过 ${task['skipped']}',
                 ),
-                if (selected &&
-                    task['nextRecord'] == 1 &&
-                    task['state'] == 'ready') ...[
-                  Text(
-                    '首批处理第 1–${min(task['total'] as int, task['batchSize'] as int)} 条。',
-                  ),
-                  FilledButton(
-                    onPressed: unlockedInput
-                        ? () => _change(task, first: 1)
-                        : null,
-                    child: const Text('发布首批'),
-                  ),
-                ] else if (selected && (task['nextRecord'] as int) > 1)
-                  OutlinedButton(
-                    onPressed: unlockedInput
-                        ? () => _change(task, first: 1)
-                        : null,
-                    child: const Text('重试首批并核对回执'),
-                  ),
-                if (task['state'] == 'complete')
-                  const Text('已全部处理')
-                else ...[
-                  Text(
-                    '下一批从第 ${task['nextRecord']} 条开始，每批最多 ${task['batchSize']} 条。',
-                  ),
-                  if (!selected && task['state'] == 'ready') ...[
-                    FilledButton(
-                      onPressed: unlockedInput ? () => _change(task) : null,
-                      child: const Text('发布下一批'),
-                    ),
-                    TextButton(
-                      onPressed: unlockedInput
-                          ? () => _change(task, paused: true)
-                          : null,
-                      child: const Text('暂停任务'),
-                    ),
-                  ] else if (!selected)
-                    OutlinedButton(
-                      onPressed: unlockedInput
-                          ? () => _change(task, paused: false)
-                          : null,
-                      child: const Text('继续已暂停任务'),
-                    ),
-                ],
+                ..._taskActions(task, unlockedInput),
               ],
               if (_more)
                 OutlinedButton(

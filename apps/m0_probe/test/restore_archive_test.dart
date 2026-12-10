@@ -230,7 +230,7 @@ void main() {
     );
   });
 
-  testWidgets('已选账簿经认证升级、发布首批，重开后按原起点取回回执', (tester) async {
+  testWidgets('已选账簿经认证升级、暂停重开、显式续跑并取回各批回执', (tester) async {
     final root = Directory.systemTemp.createTempSync('rl_restore_candidate_');
     addTearDown(() => root.deleteSync(recursive: true));
     final cache = Directory('${root.path}/cache')..createSync();
@@ -640,7 +640,7 @@ void main() {
     }
 
     await loadTasks();
-    expect(find.text('首批处理第 1–2 条。'), findsOneWidget);
+    expect(find.text('本批处理第 1–2 条。'), findsOneWidget);
     cancelNextRead = true;
     await _tap(tester, '发布首批');
     await _until(tester, () => find.text('已取消本次认证。').evaluate().isNotEmpty);
@@ -654,6 +654,9 @@ void main() {
     );
     expect(reads, beforePublish + 1);
     expect(find.textContaining('下一批从第 3 条开始'), findsOneWidget);
+    await _tap(tester, '暂停任务');
+    await _until(tester, () => find.text('任务已暂停').evaluate().isNotEmpty);
+    expect(find.text('发布下一批'), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(const InternalLedgerApp());
@@ -664,18 +667,51 @@ void main() {
     await _until(tester, () => find.text('净资产 ¥10.32').evaluate().isNotEmpty);
     await openTasks();
     await loadTasks();
-    expect(find.text('发布首批'), findsNothing);
-    await _tap(tester, '重试首批并核对回执');
-    await _until(
-      tester,
-      () => find.text('第 1–2 条已取回原回执。导入 1 条，跳过 1 条。').evaluate().isNotEmpty,
-    );
+    expect(find.text('任务已暂停'), findsOneWidget);
+    expect(find.text('发布下一批'), findsNothing);
+
+    Future<void> receipt(String range, String result) async {
+      final beforeRead = reads;
+      await _tap(tester, '核对批次回执');
+      await tester.pumpAndSettle();
+      expect(reads, beforeRead);
+      await _tap(tester, range);
+      await _until(tester, () => find.text(result).evaluate().isNotEmpty);
+      expect(reads, beforeRead + 1);
+    }
+
+    const firstReceipt = '第 1–2 条已取回原回执。导入 1 条，跳过 1 条。';
+    await receipt('第 1–2 条', firstReceipt);
     expect(find.textContaining('下一批从第 3 条开始'), findsOneWidget);
+
+    cancelNextRead = true;
+    await _tap(tester, '继续已暂停任务');
+    await _until(tester, () => find.text('已取消本次认证。').evaluate().isNotEmpty);
+    await loadTasks();
+    expect(find.text('任务已暂停'), findsOneWidget);
+    await _tap(tester, '继续已暂停任务');
+    await _until(tester, () => find.text('发布下一批').evaluate().isNotEmpty);
+    expect(find.text('本批处理第 3 条。'), findsOneWidget);
+    final continued = (await tester.runAsync(() => core(open)))!;
+    expect(continued['netAssetsMinor'], '1032');
+    expect(continued['sequence'], (beforeBatch['sequence'] as int) + 1);
+    expect(
+      continued['activeQueueCount'],
+      (beforeBatch['activeQueueCount'] as int) + 1,
+    );
+
+    await _tap(tester, '发布下一批');
+    await _until(tester, () => find.text('已全部处理').evaluate().isNotEmpty);
+    expect(find.text('继续已暂停任务'), findsNothing);
+    expect(find.text('暂停任务'), findsNothing);
+    await receipt('第 3 条', '第 3 条已取回原回执。导入 1 条，跳过 0 条。');
+    await receipt('第 1–2 条', firstReceipt);
     final persisted = (await tester.runAsync(() => core(open)))!;
-    expect(persisted['sequence'], (beforeBatch['sequence'] as int) + 1);
+    expect(persisted['netAssetsMinor'], '729');
+    expect(persisted['sequence'], (beforeBatch['sequence'] as int) + 2);
     expect(
       persisted['activeQueueCount'],
-      (beforeBatch['activeQueueCount'] as int) + 1,
+      (beforeBatch['activeQueueCount'] as int) + 2,
     );
   });
 }

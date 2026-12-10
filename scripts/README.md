@@ -177,7 +177,7 @@ Unix 父测试实际调度 11 个准备点和 7 个放弃 / 清理点的子进�
 
 `cargo test --locked --offline -p radishledger-core selected_csv` 覆盖已选库升级、登记和预算回滚、首批提交前后强杀、原回执重放、暂停续跑及发布前后的独立归档恢复。测试使用临时 SQLCipher 库和宿主 worker，旧 worker 对照按上文条件单独运行。[宿主首批验收](../docs/validation/portability-cases.md#522-已选账簿首批发布与回执恢复) · [宿主续跑验收](../docs/validation/portability-cases.md#523-已选账簿暂停续跑与多批回执恢复)
 
-`cargo test --locked --offline -p radishledger-core restored_csv` 复验 `0.3` 的 1006 暂存、1007 候选、提交边界中断及移除输入档后的同候选重开。Flutter 的 `test/restore_archive_test.dart` 经薄桥接与平台替身核对只读候选，以及已选账簿的首批认证取消、发布和页面重开后的原回执。Android 正常 release 另有系统认证、实际强停、新进程重读回执和 Downloads 回读证据。[已选账簿首批验收](../docs/validation/portability-cases.md#527-android-已选账簿-csv-首批发布与回执恢复)
+`cargo test --locked --offline -p radishledger-core restored_csv` 复验 `0.3` 的 1006 暂存、1007 候选、提交边界中断及移除输入档后的同候选重开。Flutter 的 `test/restore_archive_test.dart` 经薄桥接与平台替身核对只读候选、首批认证取消、暂停后重开、继续取消、显式续跑及各批原回执。Android 正常 release 的系统认证、实际强停、新进程重读回执和 Downloads 回读独立取证。[已选账簿首批验收](../docs/validation/portability-cases.md#527-android-已选账簿-csv-首批发布与回执恢复)
 
 ### M0-E 新建归档文件
 
