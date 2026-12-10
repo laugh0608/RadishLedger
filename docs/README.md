@@ -24,6 +24,7 @@
 | 如何导入、备份、恢复和换服务器 | [数据可迁移性](data-portability.md) |
 | M0-E 如何复核批次、归档保真与安全切换 | [数据可迁移共同案例](validation/portability-cases.md)、[容器宿主实验与独立输入](validation/portability-cases.md#56-e-container-宿主内存封装与有界解封)、[Android 活动切换](validation/portability-cases.md#514-android-用户确认与活动条件切换)、[再次归档与空目标恢复](validation/portability-cases.md#515-android-已选账簿写入与再次归档)、[待冻结契约](data-portability.md#9-冻结条件与实现顺序) |
 | 通用 CSV 预览与持久批次如何复现与核对 | [实验 profile 与入口](validation/portability-cases.md#51-e-csv-输入预览候选)、[手写合成材料](validation/csv-preview-cases.json)、[宿主持久任务与批次](validation/portability-cases.md#52-e-csv-持久任务与原子发布候选)、[Android 只读预览](validation/portability-cases.md#516-android-csv-只读导入预览)、[普通账簿分批导入与续跑](validation/portability-cases.md#518-android-普通账簿-csv-持久导入)、[Android 已选账簿登记与独立恢复](validation/portability-cases.md#526-android-已选账簿-csv-持久登记与独立恢复) |
+| 普通账簿如何升级、撤销导入并核对恢复 | [Android 操作](development/mobile-core-prototype.md#819-android-普通账簿受控升级与撤销预览)、[E07 限制](data-portability.md#14-android-普通账簿-csv-受限撤销接入评审)、[批次与恢复验收](validation/portability-cases.md#532-android-普通账簿撤销批次与独立恢复) |
 | 手机布局、家族视觉和私有参考如何约束 | [移动端 UI 规范](design/mobile-experience.md)、[UI 采用决策](adr/0003-ui-family-and-private-references.md) |
 | 日常开发、分支、版本和验证怎么做 | [开发规范](development/README.md) |
 | 协作、Git、PR、Rulesets 与自动化如何约束 | [治理导航](governance/README.md) |
