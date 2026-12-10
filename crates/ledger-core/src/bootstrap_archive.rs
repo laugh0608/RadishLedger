@@ -9,7 +9,7 @@ use crate::crypto::Secret;
 use crate::csv_import::TaskState;
 use crate::logical_snapshot;
 use crate::restore_stage::{Task, Ticket};
-use crate::store::DbKey;
+use crate::store::{CsvStorageUpgrade, DbKey};
 use crate::{CoreError, Result, store::Store};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -251,27 +251,22 @@ pub(super) fn selected_upgrade_backup(
 
 /// 用已保存归档核对升级前事实。选择锁与账簿锁由普通账簿入口持有至回执返回。
 pub(super) fn upgrade_from_backup(
-    directory: &Path,
+    stage_directory: &Path,
     pause: Option<Point>,
     bootstrap: &Bootstrap,
     files: &Files,
     root: &Secret,
-    stage: &str,
     password: &[u8],
+    upgrade: CsvStorageUpgrade,
 ) -> Result<Reply> {
-    if !bootstrap.ready(files, root)? {
-        return Err(CoreError::new(
-            "recovery_unconfirmed",
-            "先确认恢复材料，再升级账簿",
-        ));
-    }
     let cancel = AtomicBool::new(false);
-    let input = restore_input(&stage_path(directory, stage)?)?;
+    let input = restore_input(stage_directory)?;
     let backup = archive_container::open(&input, password, CANDIDATE_LIMITS, &cancel)?;
     drop(input);
     let mut store = bootstrap.open(files, root, true)?;
     bootstrap.last_local_save(files, root, &store)?;
     let target = store.upgrade_csv_storage(
+        upgrade,
         &bootstrap.vault,
         &bootstrap.device,
         &backup,
@@ -280,12 +275,15 @@ pub(super) fn upgrade_from_backup(
     )?;
     point(files, Point::CsvUpgradeCommitted, pause).map_err(|error| CoreError {
         code: "csv_upgrade_committed",
-        message: "原账簿已升到版本 2，请重新解锁核对导入目标",
+        message: match upgrade {
+            CsvStorageUpgrade::Import => "原账簿已升到版本 2，请重新解锁核对导入目标",
+            CsvStorageUpgrade::Undo => "原账簿已升到版本 3，请重新解锁核对导入目标",
+        },
         ..error
     })?;
     Ok(Reply::public(
         json!({"vault":bootstrap.vault,"device":bootstrap.device,
-        "ready":true,"schemaVersion":2,"csvTargetId":target}),
+        "ready":true,"schemaVersion":upgrade.destination(),"csvTargetId":target}),
     ))
 }
 

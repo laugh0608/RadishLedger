@@ -4,7 +4,7 @@ use crate::bootstrap_files::{Files, identity, io_error};
 use crate::crypto::{self, Envelope, Profile, Secret};
 use crate::csv_import::{self, mobile as csv};
 pub use crate::store::local_ledger::LedgerCommand;
-use crate::store::{DbKey, Store, local_ledger::BookView};
+use crate::store::{CsvStorageUpgrade, DbKey, Store, local_ledger::BookView};
 use crate::{CoreError, Result, random_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -134,6 +134,12 @@ pub enum Action {
         operation: csv::import::Operation,
     },
     UpgradeCsvStorage {
+        unlock: Unlock,
+        input_directory: Option<PathBuf>,
+        stage: String,
+        archive_bytes: usize,
+    },
+    UpgradeCsvUndoStorage {
         unlock: Unlock,
         input_directory: Option<PathBuf>,
         stage: String,
@@ -849,6 +855,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         | Action::PrepareProtection { unlock } => unlock,
         Action::PrepareArchive { unlock, .. }
         | Action::UpgradeCsvStorage { unlock, .. }
+        | Action::UpgradeCsvUndoStorage { unlock, .. }
         | Action::SaveLocal { unlock, .. }
         | Action::ReadEntries { unlock, .. }
         | Action::ReadMonth { unlock, .. }
@@ -885,6 +892,11 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         archive_bytes,
         ..
     }
+    | Action::UpgradeCsvUndoStorage {
+        stage,
+        archive_bytes,
+        ..
+    }
     | Action::PrepareArchive {
         stage,
         archive_bytes,
@@ -895,17 +907,32 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         let root = b.root(&files, unlock, local)?;
         if let Action::UpgradeCsvStorage {
             input_directory, ..
+        }
+        | Action::UpgradeCsvUndoStorage {
+            input_directory, ..
         } = &request.action
         {
+            if !b.ready(&files, &root)? {
+                return Err(CoreError::new(
+                    "recovery_unconfirmed",
+                    "先确认恢复材料，再升级账簿",
+                ));
+            }
+            let upgrade = if matches!(request.action, Action::UpgradeCsvUndoStorage { .. }) {
+                CsvStorageUpgrade::Undo
+            } else {
+                CsvStorageUpgrade::Import
+            };
             let source = input_directory.as_deref().unwrap_or(&request.directory);
+            let stage_directory = archive::stage_path(source, stage)?;
             return archive::upgrade_from_backup(
-                source,
+                &stage_directory,
                 request.pause_at,
                 &b,
                 &files,
                 &root,
-                stage,
                 password,
+                upgrade,
             );
         }
         let store = b.open_local_query(&files, &root)?;

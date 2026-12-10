@@ -20,7 +20,7 @@ mod pager_tests;
 
 #[path = "csv_store.rs"]
 mod csv_store;
-pub(crate) use csv_store::ImportPoint;
+pub(crate) use csv_store::{CsvStorageUpgrade, ImportPoint};
 
 #[path = "csv_undo_store.rs"]
 mod csv_undo_store;

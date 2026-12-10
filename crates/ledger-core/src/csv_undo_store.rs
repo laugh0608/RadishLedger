@@ -5,6 +5,22 @@ use crate::csv_undo::{Batch, Origin, Preview, Restriction, Row, State, Task, Tas
 use csv_store::{MAX_BATCH, check_target, decode_write, encode, index, read_task};
 use std::sync::atomic::AtomicBool;
 
+pub(super) const UNDO_SCHEMA: &str = "CREATE TABLE csv_undo_tasks (id TEXT PRIMARY KEY, import_task_id TEXT NOT NULL REFERENCES csv_tasks(id),
+            request TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('ready','cancelled','complete')),
+            total INTEGER NOT NULL CHECK(total BETWEEN 1 AND 1000), next_ordinal INTEGER NOT NULL CHECK(next_ordinal BETWEEN 1 AND total+1),
+            batch_size INTEGER NOT NULL CHECK(batch_size BETWEEN 1 AND 100));
+            CREATE TABLE csv_undo_rows (undo_id TEXT NOT NULL REFERENCES csv_undo_tasks(id), ordinal INTEGER NOT NULL,
+            record INTEGER NOT NULL, row_id TEXT NOT NULL REFERENCES csv_rows(row_id), intent TEXT NOT NULL,
+            outcome TEXT NOT NULL CHECK(outcome IN ('pending','deleted')), PRIMARY KEY(undo_id,ordinal), UNIQUE(undo_id,record));
+            CREATE INDEX csv_undo_row_history ON csv_undo_rows(row_id,outcome);
+            CREATE TABLE csv_undo_batches (undo_id TEXT NOT NULL REFERENCES csv_undo_tasks(id), first_ordinal INTEGER NOT NULL,
+            last_ordinal INTEGER NOT NULL, deleted INTEGER NOT NULL, PRIMARY KEY(undo_id,first_ordinal));";
+
+pub(super) fn install_csv_undo_schema(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(UNDO_SCHEMA).map_err(db_error)?;
+    tx.pragma_update(None, "user_version", 3).map_err(db_error)
+}
+
 #[cfg(test)]
 #[path = "csv_undo_tests.rs"]
 mod tests;
@@ -39,7 +55,7 @@ fn check_schema(connection: &Connection) -> Result<()> {
     if version != 3 {
         return Err(CoreError::new(
             "unsupported_schema",
-            "受限撤销需要新建 v3 实验库，原库未升级",
+            "受限撤销需要普通账簿版本 3",
         ));
     }
     Ok(())
@@ -254,17 +270,7 @@ impl Store {
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        tx.execute_batch("CREATE TABLE csv_undo_tasks (id TEXT PRIMARY KEY, import_task_id TEXT NOT NULL REFERENCES csv_tasks(id),
-            request TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('ready','cancelled','complete')),
-            total INTEGER NOT NULL CHECK(total BETWEEN 1 AND 1000), next_ordinal INTEGER NOT NULL CHECK(next_ordinal BETWEEN 1 AND total+1),
-            batch_size INTEGER NOT NULL CHECK(batch_size BETWEEN 1 AND 100));
-            CREATE TABLE csv_undo_rows (undo_id TEXT NOT NULL REFERENCES csv_undo_tasks(id), ordinal INTEGER NOT NULL,
-            record INTEGER NOT NULL, row_id TEXT NOT NULL REFERENCES csv_rows(row_id), intent TEXT NOT NULL,
-            outcome TEXT NOT NULL CHECK(outcome IN ('pending','deleted')), PRIMARY KEY(undo_id,ordinal), UNIQUE(undo_id,record));
-            CREATE INDEX csv_undo_row_history ON csv_undo_rows(row_id,outcome);
-            CREATE TABLE csv_undo_batches (undo_id TEXT NOT NULL REFERENCES csv_undo_tasks(id), first_ordinal INTEGER NOT NULL,
-            last_ordinal INTEGER NOT NULL, deleted INTEGER NOT NULL, PRIMARY KEY(undo_id,first_ordinal));
-            PRAGMA user_version=3;").map_err(db_error)?;
+        install_csv_undo_schema(&tx)?;
         tx.commit().map_err(db_error)?;
         Ok(store)
     }

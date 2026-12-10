@@ -3,6 +3,14 @@ use radishledger_core::archive_container::{self, CANDIDATE_LIMITS};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::AtomicBool;
 
+fn archived_facts(input: &[u8], password: &[u8]) -> Value {
+    let _guard = ARCHIVE_KDF.lock().unwrap();
+    let archive =
+        archive_container::open(input, password, CANDIDATE_LIMITS, &AtomicBool::new(false))
+            .unwrap();
+    serde_json::to_value(&archive.contents().facts).unwrap()
+}
+
 #[test]
 fn csv_upgrade_preserves_original_book_receipt_and_outbox_across_process_death() {
     let directory = tempfile::tempdir().unwrap();
@@ -96,14 +104,7 @@ fn csv_upgrade_preserves_original_book_receipt_and_outbox_across_process_death()
         "businessDate":"2026-01-02","accountId":id(1),"categoryId":id(2),"identity":ids(20)});
     save(&expense);
     let bytes = backup("archive-latest");
-    let archived_facts = |input: &[u8]| {
-        let _guard = ARCHIVE_KDF.lock().unwrap();
-        let archive =
-            archive_container::open(input, password, CANDIDATE_LIMITS, &AtomicBool::new(false))
-                .unwrap();
-        serde_json::to_value(&archive.contents().facts).unwrap()
-    };
-    let original_facts = archived_facts(&bytes);
+    let original_facts = archived_facts(&bytes, password);
     assert_eq!(original_facts["sourceSchema"], 1);
     assert!(original_facts["imports"].is_null());
     let action = upgrade("archive-latest");
@@ -171,7 +172,7 @@ fn csv_upgrade_preserves_original_book_receipt_and_outbox_across_process_death()
                 "tasks":[],"rows":[],"sources":[],"batches":[],"undoTasks":[],"undoRows":[],"undoBatches":[]});
         }
         let after_bytes = backup(&format!("archive-{point}"));
-        assert_eq!(archived_facts(&after_bytes), expected);
+        assert_eq!(archived_facts(&after_bytes, password), expected);
         assert_eq!(audit(), before);
         assert_eq!(
             std::fs::read(original.join("save-attempt.json")).unwrap(),
@@ -194,6 +195,219 @@ fn csv_upgrade_preserves_original_book_receipt_and_outbox_across_process_death()
     assert_eq!(audit(), before);
     assert_eq!(
         std::fs::read(root.join("archive-latest/source.rla")).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn csv_undo_upgrade_preserves_completed_and_paused_imports_across_process_death() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let run = "00000000000000000000000000000072";
+    let local = b"public synthetic local ledger";
+    let password = b"public synthetic independent archive";
+    let combined = Zeroizing::new([local.as_slice(), password.as_slice()].concat());
+    let (_, recovery) = ok(call(root, run, json!({"kind":"newRecovery"}), &[]));
+    let create = Zeroizing::new([local.as_slice(), &recovery].concat());
+    let (created, _) = ok(call(root, run, json!({"kind":"create"}), &create));
+    ok(call(root, run, json!({"kind":"confirm"}), &recovery));
+    let identity = json!([created["vault"], created["device"]]);
+    let process = |action: Value, expected: &Value, pause: Option<&str>, secret: &[u8]| {
+        spawn_request(
+            Path::new(env!("CARGO_BIN_EXE_m0-bootstrap-worker")),
+            json!({"abi":1,"directory":root,"run":run,"action":action,
+                "expected_identity":expected,"pause_at":pause,"include_ledger":true}),
+            secret,
+        )
+    };
+    let invoke = |action, secret: &[u8]| ok(finish(process(action, &identity, None, secret))).0;
+    let reopen = || {
+        process(
+            json!({"kind":"inspect","unlock":"password"}),
+            &identity,
+            None,
+            local,
+        )
+    };
+    let inspect = || {
+        ok(call(
+            root,
+            run,
+            json!({"kind":"inspect","unlock":"recovery"}),
+            &recovery,
+        ))
+        .0
+    };
+    let id = |n: u32| format!("{n:032x}");
+    let ids = |n| json!({"operationId":id(n),"eventId":id(n+1),"revisionId":id(n+2)});
+    for command in [
+        json!({"kind":"account","id":id(1),"accountKind":"bank","name":"合成银行",
+            "amountYuan":"100.00","businessDate":"2026-01-01","identity":ids(10)}),
+        json!({"kind":"category","id":id(2),"categoryKind":"expense","name":"合成餐饮"}),
+        json!({"kind":"entry","direction":"expense","amountYuan":"12.34",
+            "businessDate":"2026-01-02","accountId":id(1),"categoryId":id(2),"identity":ids(20)}),
+    ] {
+        invoke(
+            json!({"kind":"saveLocal","unlock":"password","command":command}),
+            local,
+        );
+    }
+    let backup = |stage: &str| {
+        let folder = root.join(stage);
+        std::fs::create_dir(&folder).unwrap();
+        let report = invoke(
+            json!({"kind":"prepareArchive","unlock":"password","stage":stage,"archive_bytes":password.len()}),
+            &combined,
+        );
+        let bytes = std::fs::read(folder.join("sealed")).unwrap();
+        assert_eq!(json!(Sha256::digest(&bytes).as_slice()), report["digest"]);
+        std::fs::write(folder.join("source.rla"), &bytes).unwrap();
+        bytes
+    };
+    let upgrade = |kind: &str, stage: &str| {
+        json!({"kind":kind,"unlock":"password",
+        "stage":stage,"archive_bytes":password.len()})
+    };
+    backup("archive-version1");
+    let old_upgrade = upgrade("upgradeCsvStorage", "archive-version1");
+    let target = invoke(old_upgrade.clone(), &combined)["csvTargetId"].clone();
+
+    let csv = |operation| json!({"kind":"csvImport","unlock":"password","operation":operation});
+    let file = b"kind,amount,date,currency,account,category,source,note\nE,1.01,2026-01-03,CNY,C,F,one,A\nE,2.02,2026-01-04,CNY,C,F,two,B\n";
+    let choices = json!({"hasHeader":true,"fields":["kind","amount","date","currency","account","category","sourceId","note"],
+        "kinds":["expense"],"accounts":[id(1)],"categories":[id(2)]});
+    let register = |task: &str, namespace: &str| {
+        let input = |decisions: Value| {
+            Zeroizing::new(
+                [
+                    local.as_slice(),
+                    file.as_slice(),
+                    &serde_json::to_vec(
+                        &json!({"choices":choices,"namespace":namespace,"decisions":decisions}),
+                    )
+                    .unwrap(),
+                ]
+                .concat(),
+            )
+        };
+        let mut operation = json!({"kind":"review","target":target,"task":task,"batch_size":1,
+            "preview":{"sequence":inspect()["audit"]["sequence"],"file_bytes":file.len(),"credential_bytes":local.len()}});
+        let preview = invoke(csv(operation.clone()), &input(Value::Null));
+        operation["kind"] = json!("register");
+        operation["proof"] = preview["proof"].clone();
+        invoke(csv(operation), &input(json!(["import", "import"])));
+    };
+    let publish = |task: &str, first: usize| {
+        csv(json!({"kind":"publish","target":target,"task":task,"first":first}))
+    };
+    let set_paused = |task: &str, paused| {
+        csv(json!({"kind":"pause","target":target,"task":task,"paused":paused}))
+    };
+    let completed = id(100);
+    let pending = id(101);
+    register(&completed, "complete-sample");
+    invoke(publish(&completed, 1), local);
+    let original_receipt = invoke(publish(&completed, 2), local);
+    register(&pending, "pending-sample");
+    invoke(publish(&pending, 1), local);
+    backup("archive-beforepause");
+    let sequence = inspect()["audit"]["sequence"].clone();
+    invoke(set_paused(&pending, true), local);
+    assert_eq!(inspect()["audit"]["sequence"], sequence);
+
+    for stage in ["archive-version1", "archive-beforepause"] {
+        let reply = finish(process(
+            upgrade("upgradeCsvUndoStorage", stage),
+            &identity,
+            None,
+            &combined,
+        ));
+        assert_eq!(reply.0["error"]["code"], "csv_upgrade_backup");
+    }
+    let bytes = backup("archive-matchingv2");
+    let action = upgrade("upgradeCsvUndoStorage", "archive-matchingv2");
+    for (expected, code) in [
+        (Value::Null, "invalid_action"),
+        (json!([id(61), id(62)]), "selection_changed"),
+    ] {
+        assert_eq!(
+            finish(process(action.clone(), &expected, None, &combined)).0["error"]["code"],
+            code
+        );
+    }
+    let facts = archived_facts(&bytes, password);
+    assert_eq!(facts["sourceSchema"], 2);
+    assert_eq!(facts["imports"]["sourceTargetId"], target);
+    assert_eq!(facts["imports"]["tasks"][0]["state"], "complete");
+    assert_eq!(facts["imports"]["tasks"][1]["state"], "cancelled");
+    assert_eq!(facts["imports"]["tasks"][1]["nextRecord"], 2);
+    let state = ok(finish(reopen())).0;
+    assert_eq!(state["book"]["balancesMinor"][id(1)], "8362");
+    assert_eq!(state["lastSaveCommitted"], true);
+    let before = inspect();
+    let original = root.join(format!("m0c-{run}"));
+    let wraps = std::fs::read(original.join("bootstrap.json")).unwrap();
+    let receipt = std::fs::read(original.join("save-attempt.json")).unwrap();
+
+    for (point, version) in [("csvUpgradePrepared", 2), ("csvUpgradeCommitted", 3)] {
+        let mut child = process(action.clone(), &identity, Some(point), &combined);
+        wait_at_marker(&original.join("paused.json"), &mut child, point);
+        assert_eq!(finish(reopen()).0["error"]["code"], "vault_busy");
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        let reopened = ok(finish(reopen())).0;
+        assert_ne!(reopened["pid"], child.id());
+        assert_eq!(reopened["schemaVersion"], version);
+        assert_eq!(reopened["csvTargetId"], target);
+        for field in ["vault", "device", "book", "lastSaveCommitted"] {
+            assert_eq!(reopened[field], state[field], "{field}");
+        }
+        let audit = inspect();
+        assert_eq!(audit["audit"], before["audit"]);
+        if version == 2 {
+            assert_eq!(audit["contentDigest"], before["contentDigest"]);
+        }
+        let mut expected = facts.clone();
+        expected["sourceSchema"] = json!(version);
+        assert_eq!(
+            archived_facts(&backup(&format!("archive-{point}")), password),
+            expected
+        );
+        assert_eq!(
+            std::fs::read(original.join("bootstrap.json")).unwrap(),
+            wraps
+        );
+        assert_eq!(
+            std::fs::read(original.join("save-attempt.json")).unwrap(),
+            receipt
+        );
+    }
+    let retried = invoke(action, &combined);
+    assert_eq!(retried["schemaVersion"], 3);
+    assert_eq!(retried["csvTargetId"], target);
+    assert_eq!(
+        finish(process(old_upgrade, &identity, None, &combined)).0["error"]["code"],
+        "unsupported_schema"
+    );
+
+    let mut expected_receipt = original_receipt;
+    expected_receipt["batch"]["replayed"] = json!(true);
+    assert_eq!(invoke(publish(&completed, 2), local), expected_receipt);
+    assert_eq!(
+        finish(process(publish(&pending, 2), &identity, None, local)).0["error"]["code"],
+        "csv_task_stopped"
+    );
+    invoke(set_paused(&pending, false), local);
+    assert_eq!(
+        invoke(publish(&pending, 2), local)["task"]["state"],
+        "complete"
+    );
+    assert_eq!(
+        ok(finish(reopen())).0["book"]["balancesMinor"][id(1)],
+        "8160"
+    );
+    assert_eq!(
+        std::fs::read(root.join("archive-matchingv2/source.rla")).unwrap(),
         bytes
     );
 }

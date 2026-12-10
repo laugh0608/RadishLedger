@@ -214,6 +214,7 @@ fn install_csv_schema(tx: &Transaction<'_>) -> Result<String> {
 
 #[path = "csv_upgrade.rs"]
 mod upgrade;
+pub(crate) use upgrade::CsvStorageUpgrade;
 
 impl Store {
     /// 仅新建 v2 隔离实验库；不升级 / 替换既有 v1，失败保留已创建文件供核对。
