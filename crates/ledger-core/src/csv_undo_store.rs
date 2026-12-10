@@ -2,8 +2,8 @@
 use super::*;
 use crate::csv_import::check_cancelled;
 use crate::csv_undo::{
-    Batch, Origin, OriginalEntry, Preview, PreviewCursor, PreviewPage, PreviewRecord, Restriction,
-    Row, State, Task, TaskRow,
+    Batch, Observation, Origin, OriginalEntry, Preview, PreviewCursor, PreviewPage, PreviewRecord,
+    Restriction, Row, State, Task, TaskRow,
 };
 use csv_store::{MAX_BATCH, check_target, decode_write, encode, index, read_task};
 use std::sync::atomic::AtomicBool;
@@ -49,6 +49,27 @@ fn stale() -> CoreError {
         "csv_undo_stale",
         "撤销前置条件已变化，请重新预览并确认可处理集合",
     )
+}
+
+fn check_selection(records: &[usize], batch_size: usize) -> Result<()> {
+    if records.is_empty()
+        || records.len() > 1000
+        || !(1..=MAX_BATCH).contains(&batch_size)
+        || records.windows(2).any(|w| w[0] >= w[1])
+    {
+        return Err(CoreError::new(
+            "csv_undo_plan",
+            "须明确选择可撤销记录并使用 1 至 100 行批次",
+        ));
+    }
+    Ok(())
+}
+
+fn observation(tx: &Transaction<'_>, import: &crate::csv_import::Task) -> Result<Observation> {
+    Ok(Observation {
+        sequence: read_sequence(tx)?,
+        next_import_record: import.next_record,
+    })
 }
 
 fn check_schema(connection: &Connection) -> Result<()> {
@@ -262,6 +283,29 @@ fn read_rows(connection: &Connection, id: &str) -> Result<Vec<TaskRow>> {
         .collect()
 }
 
+fn read_batch(connection: &Connection, id: &str, first_ordinal: usize) -> Result<Option<Batch>> {
+    if !(1..=1000).contains(&first_ordinal) {
+        return Err(CoreError::new("csv_undo_order", "撤销批次起点超出边界"));
+    }
+    connection.query_row(
+        "SELECT last_ordinal,deleted FROM csv_undo_batches WHERE undo_id=?1 AND first_ordinal=?2",
+        params![id,first_ordinal as u32],
+        |r| Ok(Batch {first_ordinal,last_ordinal:index(r,0)?,deleted:index(r,1)?,replayed:true}),
+    ).optional().map_err(db_error)
+}
+
+fn batch_records(tx: &Transaction<'_>, id: &str, first: usize, last: usize) -> Result<Vec<usize>> {
+    let records = tx.prepare(
+        "SELECT record FROM csv_undo_rows WHERE undo_id=?1 AND ordinal BETWEEN ?2 AND ?3 ORDER BY ordinal",
+    ).map_err(db_error)?
+        .query_map(params![id, first as u32, last as u32], |row| index(row, 0))
+        .map_err(db_error)?.collect::<std::result::Result<Vec<_>, _>>().map_err(db_error)?;
+    if records.len() != last - first + 1 {
+        return Err(corrupt());
+    }
+    Ok(records)
+}
+
 fn deletion(row: &TaskRow) -> Write {
     Write {
         operation_id: row.operation_id.clone(),
@@ -336,12 +380,11 @@ impl Store {
         check_schema(&tx)?;
         check_target(&tx, target_id)?;
         let import = read_task(&tx, import_task_id)?;
-        let sequence = read_sequence(&tx)?;
+        let observation = observation(&tx, &import)?;
         let after = match cursor {
             None => 0,
             Some(cursor)
-                if cursor.sequence == sequence
-                    && cursor.next_import_record == import.next_record
+                if cursor.observation == observation
                     && (1..import.total).contains(&cursor.after_record) =>
             {
                 cursor.after_record
@@ -365,11 +408,14 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         let next = (end < import.total).then_some(PreviewCursor {
             after_record: end,
-            sequence,
-            next_import_record: import.next_record,
+            observation,
         });
         tx.commit().map_err(db_error)?;
-        Ok(PreviewPage { rows, next })
+        Ok(PreviewPage {
+            rows,
+            next,
+            observation,
+        })
     }
 
     /// records 是严格升序的显式确认集合；任务与每条删除身份先持久化，再逐批发布。
@@ -383,16 +429,7 @@ impl Store {
     ) -> Result<Task> {
         valid_id(id)?;
         check_cancelled(cancelled)?;
-        if records.is_empty()
-            || records.len() > 1000
-            || !(1..=MAX_BATCH).contains(&batch_size)
-            || records.windows(2).any(|w| w[0] >= w[1])
-        {
-            return Err(CoreError::new(
-                "csv_undo_plan",
-                "须明确选择可撤销记录并使用 1 至 100 行批次",
-            ));
-        }
+        check_selection(records, batch_size)?;
         let mut origins = Vec::with_capacity(records.len());
         for record in records {
             let row = record
@@ -407,12 +444,6 @@ impl Store {
                 revision_id: row.original_revision_id.clone().ok_or_else(corrupt)?,
             });
         }
-        let request = encode(&(
-            "m0-csv-undo-v1",
-            &preview.import_task_id,
-            &origins,
-            batch_size,
-        ))?;
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -420,6 +451,94 @@ impl Store {
         check_schema(&tx)?;
         check_target(&tx, &preview.target_id)?;
         read_task(&tx, &preview.import_task_id)?;
+        let task = Self::persist_csv_undo(
+            &tx,
+            id,
+            &preview.import_task_id,
+            batch_size,
+            &origins,
+            cancelled,
+        )?;
+        tx.commit().map_err(db_error)?;
+        Ok(task)
+    }
+
+    pub(crate) fn register_csv_undo(
+        &mut self,
+        selection: crate::csv_undo::Selection<'_>,
+        cancelled: &AtomicBool,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Task> {
+        let crate::csv_undo::Selection {
+            target,
+            import,
+            id,
+            records,
+            batch_size,
+            observed,
+        } = selection;
+        valid_id(id)?;
+        check_selection(records, batch_size)?;
+        check_cancelled(cancelled)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        check_schema(&tx)?;
+        check_target(&tx, target)?;
+        let task = read_task(&tx, import)?;
+        let existing = tx
+            .query_row("SELECT 1 FROM csv_undo_tasks WHERE id=?1", [id], |_| Ok(()))
+            .optional()
+            .map_err(db_error)?;
+        if existing.is_some() {
+            let existing = read_undo(&tx, id)?;
+            if existing.import_task_id != import
+                || existing.batch_size != batch_size
+                || !read_rows(&tx, id)?
+                    .iter()
+                    .map(|row| row.record)
+                    .eq(records.iter().copied())
+            {
+                return Err(CoreError::new(
+                    "operation_reused",
+                    "同一撤销任务身份不能绑定新确认集合",
+                ));
+            }
+            return Ok(existing);
+        }
+        if observation(&tx, &task)? != observed {
+            return Err(stale());
+        }
+        let mut origins = Vec::with_capacity(records.len());
+        for &record in records {
+            check_cancelled(cancelled)?;
+            if !(1..=task.total).contains(&record) {
+                return Err(stale());
+            }
+            let row = inspect_row(&tx, import, record)?;
+            origins.push(
+                row.origin
+                    .filter(|_| row.row.restriction.is_none())
+                    .ok_or_else(stale)?,
+            );
+        }
+        let saved = Self::persist_csv_undo(&tx, id, import, batch_size, &origins, cancelled)?;
+        check(&tx)?;
+        check_cancelled(cancelled)?;
+        tx.commit().map_err(db_error)?;
+        Ok(saved)
+    }
+
+    fn persist_csv_undo(
+        tx: &Transaction<'_>,
+        id: &str,
+        import: &str,
+        batch_size: usize,
+        origins: &[Origin],
+        cancelled: &AtomicBool,
+    ) -> Result<Task> {
+        let request = encode(&("m0-csv-undo-v1", import, origins, batch_size))?;
         let prior: Option<String> = tx
             .query_row(
                 "SELECT request FROM csv_undo_tasks WHERE id=?1",
@@ -435,25 +554,19 @@ impl Store {
                     "同一撤销任务身份不能绑定新确认集合",
                 ));
             }
-            return read_undo(&tx, id);
+            return read_undo(tx, id);
         }
         // 登记也核对前置条件；后续提交仍再次核对，登记不等于授权未来版本。
-        for origin in &origins {
+        for origin in origins {
             check_cancelled(cancelled)?;
-            let current = inspect_row(&tx, &preview.import_task_id, origin.record)?;
+            let current = inspect_row(tx, import, origin.record)?;
             if current.row.restriction.is_some() || current.origin.as_ref() != Some(origin) {
                 return Err(stale());
             }
         }
         tx.execute(
             "INSERT INTO csv_undo_tasks VALUES (?1,?2,?3,'ready',?4,1,?5)",
-            params![
-                id,
-                preview.import_task_id,
-                request,
-                origins.len() as u32,
-                batch_size as u32
-            ],
+            params![id, import, request, origins.len() as u32, batch_size as u32],
         )
         .map_err(db_error)?;
         for (n, origin) in origins.iter().enumerate() {
@@ -481,9 +594,7 @@ impl Store {
             .map_err(db_error)?;
         }
         check_cancelled(cancelled)?;
-        let task = read_undo(&tx, id)?;
-        tx.commit().map_err(db_error)?;
-        Ok(task)
+        read_undo(tx, id)
     }
 
     pub fn csv_undo_task(&self, target_id: &str, id: &str) -> Result<Task> {
@@ -496,14 +607,39 @@ impl Store {
 
     /// 恢复只列出持久任务，不调度写入；取消的任务需显式恢复。
     pub fn csv_undo_tasks(&self, target_id: &str, import_task_id: &str) -> Result<Vec<Task>> {
+        self.read_csv_undo_tasks(target_id, import_task_id, None, -1)
+    }
+
+    pub(crate) fn csv_undo_tasks_page(
+        &self,
+        target: &str,
+        import: &str,
+        after: Option<&str>,
+    ) -> Result<(Vec<Task>, bool)> {
+        if let Some(id) = after {
+            valid_id(id)?;
+        }
+        let mut tasks = self.read_csv_undo_tasks(target, import, after, 21)?;
+        let more = tasks.len() > 20;
+        tasks.truncate(20);
+        Ok((tasks, more))
+    }
+
+    fn read_csv_undo_tasks(
+        &self,
+        target_id: &str,
+        import_task_id: &str,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Task>> {
         let tx = self.connection.unchecked_transaction().map_err(db_error)?;
         check_schema(&tx)?;
         check_target(&tx, target_id)?;
         read_task(&tx, import_task_id)?;
         let ids = tx
-            .prepare("SELECT id FROM csv_undo_tasks WHERE import_task_id=?1 ORDER BY id")
+            .prepare("SELECT id FROM csv_undo_tasks WHERE import_task_id=?1 AND id>?2 ORDER BY id LIMIT ?3")
             .map_err(db_error)?
-            .query_map([import_task_id], |r| r.get::<_, String>(0))
+            .query_map(params![import_task_id, after.unwrap_or(""), limit], |r| r.get::<_, String>(0))
             .map_err(db_error)?
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(db_error)?;
@@ -513,6 +649,57 @@ impl Store {
             .collect::<Result<_>>()?;
         tx.commit().map_err(db_error)?;
         Ok(tasks)
+    }
+
+    pub(crate) fn csv_undo_progress(
+        &self,
+        target: &str,
+        import: &str,
+        id: &str,
+    ) -> Result<(Task, Vec<usize>)> {
+        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
+        check_target(&tx, target)?;
+        let task = read_undo(&tx, id)?;
+        if task.import_task_id != import {
+            return Err(stale());
+        }
+        let records = if task.state == State::Complete {
+            Vec::new()
+        } else {
+            let last = (task.next_ordinal + task.batch_size - 1).min(task.total);
+            batch_records(&tx, id, task.next_ordinal, last)?
+        };
+        tx.commit().map_err(db_error)?;
+        Ok((task, records))
+    }
+
+    pub(crate) fn csv_undo_receipt(
+        &self,
+        target: &str,
+        import: &str,
+        id: &str,
+        first: usize,
+    ) -> Result<(Batch, Vec<usize>)> {
+        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
+        check_target(&tx, target)?;
+        let task = read_undo(&tx, id)?;
+        if task.import_task_id != import {
+            return Err(stale());
+        }
+        let batch = read_batch(&tx, id, first)?.ok_or_else(|| {
+            CoreError::new("csv_missing_undo_receipt", "该撤销批次尚无已提交回执")
+        })?;
+        let last = (first + task.batch_size - 1).min(task.total);
+        if first > last
+            || batch.last_ordinal != last
+            || last >= task.next_ordinal
+            || batch.deleted != last - first + 1
+        {
+            return Err(corrupt());
+        }
+        let records = batch_records(&tx, id, first, last)?;
+        tx.commit().map_err(db_error)?;
+        Ok((batch, records))
     }
 
     pub fn csv_undo_rows(&self, target_id: &str, id: &str) -> Result<Vec<TaskRow>> {
@@ -530,20 +717,32 @@ impl Store {
         id: &str,
         cancel: bool,
     ) -> Result<Task> {
+        self.set_csv_undo_cancelled_checked(target_id, id, cancel, |_| Ok(()))
+    }
+
+    pub(crate) fn set_csv_undo_cancelled_checked(
+        &mut self,
+        target_id: &str,
+        id: &str,
+        cancel: bool,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Task> {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_error)?;
         check_target(&tx, target_id)?;
         let task = read_undo(&tx, id)?;
-        if task.state != State::Complete {
-            tx.execute(
-                "UPDATE csv_undo_tasks SET state=?2 WHERE id=?1",
-                params![id, if cancel { "cancelled" } else { "ready" }],
-            )
-            .map_err(db_error)?;
+        if task.state == State::Complete || (task.state == State::Cancelled) == cancel {
+            return Ok(task);
         }
+        tx.execute(
+            "UPDATE csv_undo_tasks SET state=?2 WHERE id=?1",
+            params![id, if cancel { "cancelled" } else { "ready" }],
+        )
+        .map_err(db_error)?;
         let task = read_undo(&tx, id)?;
+        check(&tx)?;
         tx.commit().map_err(db_error)?;
         Ok(task)
     }
@@ -555,27 +754,57 @@ impl Store {
         first_ordinal: usize,
         cancelled: &AtomicBool,
     ) -> Result<Batch> {
-        self.publish_csv_undo_observed(target_id, id, first_ordinal, cancelled, |_| Ok(()))
+        self.publish_csv_undo_checked(target_id, id, first_ordinal, cancelled, |_| Ok(()))
     }
 
+    #[cfg(test)]
     fn publish_csv_undo_observed(
         &mut self,
         target_id: &str,
         id: &str,
         first_ordinal: usize,
         cancelled: &AtomicBool,
-        mut observe: impl FnMut(UndoPoint) -> Result<()>,
+        observe: impl FnMut(UndoPoint) -> Result<()>,
     ) -> Result<Batch> {
-        if !(1..=1000).contains(&first_ordinal) {
-            return Err(CoreError::new("csv_undo_order", "撤销批次起点超出边界"));
-        }
+        self.publish_csv_undo_transaction(target_id, id, first_ordinal, cancelled, observe, |_| {
+            Ok(())
+        })
+    }
+
+    pub(crate) fn publish_csv_undo_checked(
+        &mut self,
+        target_id: &str,
+        id: &str,
+        first_ordinal: usize,
+        cancelled: &AtomicBool,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Batch> {
+        self.publish_csv_undo_transaction(
+            target_id,
+            id,
+            first_ordinal,
+            cancelled,
+            |_| Ok(()),
+            check,
+        )
+    }
+
+    fn publish_csv_undo_transaction(
+        &mut self,
+        target_id: &str,
+        id: &str,
+        first_ordinal: usize,
+        cancelled: &AtomicBool,
+        mut observe: impl FnMut(UndoPoint) -> Result<()>,
+        check: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Batch> {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_error)?;
         check_target(&tx, target_id)?;
         let task = read_undo(&tx, id)?;
-        let prior = tx.query_row("SELECT last_ordinal,deleted FROM csv_undo_batches WHERE undo_id=?1 AND first_ordinal=?2",params![id,first_ordinal as u32],|r| Ok(Batch {first_ordinal,last_ordinal:index(r,0)?,deleted:index(r,1)?,replayed:true})).optional().map_err(db_error)?;
+        let prior = read_batch(&tx, id, first_ordinal)?;
         // 已完成回执优先于取消 / 当前修订；重试不能变成对恢复后新版本的再次删除。
         if let Some(prior) = prior {
             return Ok(prior);
@@ -646,6 +875,7 @@ impl Store {
             ],
         )
         .map_err(db_error)?;
+        check(&tx)?;
         observe(UndoPoint::BeforeCommit)?;
         check_cancelled(cancelled)?;
         tx.commit().map_err(db_error)?;

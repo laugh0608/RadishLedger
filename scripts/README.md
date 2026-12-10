@@ -135,6 +135,8 @@ Unix 宿主的 `check-core.sh` 还执行 `store::pager_tests`：独占子进程�
 
 普通撤销预览沿用 `csv_undo` 定向复现。新版覆盖只读分页、账务序号或导入行进度变化拒绝旧游标，以及普通薄桥接中的旧布局、原身份和导入目标校验。Android 系统选择器、归档回读和强停后任务重开单独在内部 release 验收。[移动流程](../docs/development/mobile-core-prototype.md#819-android-普通账簿受控升级与撤销预览)
 
+撤销批次继续使用 `csv_undo` 定向复现，覆盖陈旧逐行确认、真实归档预算拒绝后回滚登记、状态变化和后续批次，以及预算不足时直接取回原回执。另用 `cargo test --locked --offline -p radishledger-core v3_ --jobs 4` 复核原导入与撤销历史的归档和独立暂存。[Android 批次及宿主独立恢复](../docs/validation/portability-cases.md#532-android-普通账簿撤销批次与独立恢复)
+
 ### M0-E 一致逻辑快照
 
 `CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core snapshot_store --jobs 4` 验证 E-SNAPSHOT 只读宿主候选，仍由 `check-core.sh` 自动发现。只使用 tempfile 独占合成 SQLCipher 库和内存编码，不启动服务 / 设备、下载依赖或访问系统项。A04 在七个读取边界并发恢复，A11 保全修订 / 候选 / 删除 / 原意图，A06 和全部原账务案例对照独立 JSON；v2 / v3 核对未完成导入与撤销身份，另测预算、取消、关系损坏、未知 schema / 表 / 列与明示排除内容。候选不是认证归档或恢复入口，完整范围及剩余证据见 [E-SNAPSHOT](../docs/validation/portability-cases.md#54-e-snapshot-最小一致逻辑快照候选)。

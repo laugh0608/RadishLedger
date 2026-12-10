@@ -670,6 +670,120 @@ fn mobile_preview_pages_are_bounded_and_reject_changed_facts_or_import_progress(
 }
 
 #[test]
+fn mobile_undo_rejects_stale_confirmation_and_archive_limit_without_losing_receipts() {
+    use crate::archive_container::{CANDIDATE_LIMITS, Limits};
+    use crate::csv_undo::Selection;
+    let (_dir, _key, mut store) = database_v3();
+    let import = imported(
+        &mut store,
+        &(HEADER.to_owned() + &ONE.replace("src-1", "").repeat(3)),
+        3,
+    );
+    let cancel = no_cancel();
+    let limits = Limits {
+        records: 1,
+        ..CANDIDATE_LIMITS
+    };
+    let constrained = |tx: &Transaction<'_>| Store::check_csv_archive(tx, limits, &cancel);
+    let normal = |tx: &Transaction<'_>| Store::check_csv_archive(tx, CANDIDATE_LIMITS, &cancel);
+    let observe = |store: &Store| {
+        store
+            .csv_undo_preview_page(&import.target_id, &import.id, None)
+            .unwrap()
+            .observation
+    };
+    let stale_observation = observe(&store);
+    let mut edited = original_event(&store, &import, 1);
+    edited.note = "合成编辑".into();
+    edit(&mut store, &import, 1, 1000, Some(edited));
+    let current = observe(&store);
+    let id = id(800);
+    let selection = |observed| Selection {
+        target: &import.target_id,
+        import: &import.id,
+        id: &id,
+        records: &[2, 3],
+        batch_size: 1,
+        observed,
+    };
+    let before = store.content_digest().unwrap();
+    assert_eq!(
+        store
+            .register_csv_undo(selection(stale_observation), &cancel, normal)
+            .unwrap_err()
+            .code,
+        "csv_undo_stale"
+    );
+    assert_eq!(
+        store
+            .register_csv_undo(selection(current), &cancel, constrained)
+            .unwrap_err()
+            .code,
+        "archive_limit"
+    );
+    assert_eq!(store.content_digest().unwrap(), before);
+    assert_eq!(count(&store, "csv_undo_tasks"), 0);
+    let registered = store
+        .register_csv_undo(selection(current), &cancel, normal)
+        .unwrap();
+    let prior = store.content_digest().unwrap();
+    assert_eq!(
+        store
+            .set_csv_undo_cancelled_checked(&import.target_id, &id, true, constrained)
+            .unwrap_err()
+            .code,
+        "archive_limit"
+    );
+    assert_eq!(store.content_digest().unwrap(), prior);
+    assert_eq!(
+        store.csv_undo_task(&import.target_id, &id).unwrap(),
+        registered
+    );
+    assert_eq!(
+        store
+            .csv_undo_receipt(&import.target_id, &import.id, &id, 1)
+            .unwrap_err()
+            .code,
+        "csv_missing_undo_receipt"
+    );
+    assert!(
+        !store
+            .publish_csv_undo_checked(&import.target_id, &id, 1, &cancel, normal)
+            .unwrap()
+            .replayed
+    );
+    let committed = store.content_digest().unwrap();
+    assert_eq!(store.outbox_count().unwrap(), 5);
+    assert_eq!(
+        store
+            .publish_csv_undo_checked(&import.target_id, &id, 2, &cancel, constrained)
+            .unwrap_err()
+            .code,
+        "archive_limit"
+    );
+    assert!(
+        store
+            .publish_csv_undo_checked(&import.target_id, &id, 1, &cancel, constrained)
+            .unwrap()
+            .replayed
+    );
+    let (receipt, records) = store
+        .csv_undo_receipt(&import.target_id, &import.id, &id, 1)
+        .unwrap();
+    assert_eq!(receipt.deleted, 1);
+    assert_eq!(records, [2]);
+    assert_eq!(
+        store
+            .register_csv_undo(selection(current), &cancel, constrained)
+            .unwrap()
+            .next_ordinal,
+        2
+    );
+    assert_eq!(store.content_digest().unwrap(), committed);
+    assert_eq!(store.snapshot(&[]).unwrap().deleted_event_ids.len(), 1);
+}
+
+#[test]
 fn original_receipt_never_redeletes_explicitly_restored_revision() {
     let (_dir, _key, mut store) = database_v3();
     let import = imported(&mut store, &(HEADER.to_owned() + ONE), 1);

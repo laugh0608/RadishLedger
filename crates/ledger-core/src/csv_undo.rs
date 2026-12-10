@@ -2,6 +2,10 @@
 use crate::domain::EventKind;
 use serde::{Deserialize, Serialize};
 
+#[path = "csv_mobile_undo.rs"]
+mod mobile;
+pub use mobile::Operation;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Restriction {
@@ -18,8 +22,23 @@ pub enum Restriction {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreviewCursor {
     pub(crate) after_record: usize,
+    pub(crate) observation: Observation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Observation {
     pub(crate) sequence: i64,
     pub(crate) next_import_record: usize,
+}
+
+pub(crate) struct Selection<'a> {
+    pub target: &'a str,
+    pub import: &'a str,
+    pub id: &'a str,
+    pub records: &'a [usize],
+    pub batch_size: usize,
+    pub observed: Observation,
 }
 
 #[derive(Serialize)]
@@ -41,6 +60,7 @@ pub(crate) struct PreviewRecord {
 pub(crate) struct PreviewPage {
     pub rows: Vec<PreviewRecord>,
     pub next: Option<PreviewCursor>,
+    pub observation: Observation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,7 +110,8 @@ pub enum State {
     Complete,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Task {
     pub id: String,
     pub target_id: String,
@@ -115,7 +136,8 @@ pub struct TaskRow {
     pub deleted: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Batch {
     pub first_ordinal: usize,
     pub last_ordinal: usize,

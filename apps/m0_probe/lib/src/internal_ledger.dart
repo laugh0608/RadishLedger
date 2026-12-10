@@ -286,6 +286,25 @@ class InternalLedger {
     expected,
   );
 
+  Future<BootstrapResult> csvUndo(
+    LedgerIdentity expected,
+    LedgerUnlock unlock,
+    String target,
+    String task,
+    Map<String, Object?> operation,
+    Uint8List input,
+  ) => _authenticated(
+    {
+      'kind': 'csvUndo',
+      'unlock': unlock.name,
+      'target': target,
+      'task': task,
+      'operation': operation,
+    },
+    input,
+    expected,
+  );
+
   Future<BootstrapResult> csvReferences(
     LedgerIdentity expected,
     LedgerUnlock unlock,

@@ -8,7 +8,7 @@ import 'bootstrap_selection.dart';
 import 'csv_preview_page.dart';
 import 'internal_ledger.dart';
 import 'restore_archive.dart';
-import 'restored_facts.dart' show restoredMoney;
+import 'csv_undo_page.dart';
 
 class CsvTasksPage extends StatefulWidget {
   const CsvTasksPage({super.key, required this.ledger, required this.location});
@@ -27,8 +27,6 @@ class _CsvTasksPageState extends State<CsvTasksPage>
   int? _version;
   String? _target;
   List<Map<String, dynamic>> _tasks = [];
-  String? _undoTask;
-  Map<String, dynamic>? _undoPage;
   bool _more = false;
   bool _busy = false;
   bool _picking = false;
@@ -67,8 +65,6 @@ class _CsvTasksPageState extends State<CsvTasksPage>
     _target = null;
     _version = null;
     _tasks = [];
-    _undoTask = null;
-    _undoPage = null;
     _more = false;
     _message = null;
   }
@@ -306,41 +302,22 @@ class _CsvTasksPageState extends State<CsvTasksPage>
     }
   });
 
-  Future<void> _previewUndo(String task, {Map<String, dynamic>? cursor}) =>
-      _run((epoch) async {
-        final target = _target!;
-        final input = _take(_credential);
-        try {
-          final result = await _result(
-            widget.ledger.previewCsvUndo(
-              _identity,
-              _unlock,
-              target,
-              task,
-              input,
-              cursor: cursor,
-            ),
-          );
-          _check(epoch);
-          if (result['target'] != target || result['task'] != task) {
-            throw const BootstrapFailure('selection_changed');
-          }
-          _undoPage = result['preview'] as Map<String, dynamic>;
-          _undoTask = task;
-          if (_scroll.hasClients) _scroll.jumpTo(0);
-        } on BootstrapFailure catch (error) {
-          if (mounted &&
-              epoch == _epoch &&
-              (error.code == 'csv_undo_stale' ||
-                  error.code == 'selection_changed' ||
-                  error.code == 'csv_target_changed')) {
-            _undoPage = null;
-          }
-          rethrow;
-        } finally {
-          input.fillRange(0, input.length, 0);
-        }
-      });
+  Future<void> _openUndo(String task) async {
+    final target = _target!;
+    final unlock = _unlock;
+    setState(_lock);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => CsvUndoPage(
+          ledger: widget.ledger,
+          identity: _identity,
+          target: target,
+          importTask: task,
+          unlock: unlock,
+        ),
+      ),
+    );
+  }
 
   Future<void> _change(
     Map<String, dynamic> task, {
@@ -504,8 +481,8 @@ class _CsvTasksPageState extends State<CsvTasksPage>
         ),
       if (!selected && _version == 3)
         OutlinedButton(
-          onPressed: enabled ? () => _previewUndo(task['id'] as String) : null,
-          child: const Text('查看受限撤销预览'),
+          onPressed: _busy ? null : () => _openUndo(task['id'] as String),
+          child: const Text('受限撤销'),
         ),
       if (state == 'complete')
         const Text('已全部处理')
@@ -531,82 +508,18 @@ class _CsvTasksPageState extends State<CsvTasksPage>
     ];
   }
 
-  Widget _undoRecord(Map<String, dynamic> row) {
-    final original = row['original'] as Map<String, dynamic>?;
-    final restriction = switch (row['restriction']) {
-      null => '可撤销',
-      'pending' => '尚未处理',
-      'skipped' => '导入时已跳过',
-      'changed_revision' => '账务已有后续修改',
-      'conflict_candidates' => '有待处理的冲突候选',
-      'dependent_history' => '存在后续修订记录',
-      'deleted' => '该笔账务已删除',
-      'already_undone' => '该笔账务已撤销',
-      _ => '当前版本无法识别受限原因',
-    };
-    final kind = switch (original?['kind']) {
-      'income' => '收入',
-      'expense' => '支出',
-      'transfer' => '转账',
-      'refund' => '退款',
-      _ => '其他交易',
-    };
-    final detail = original == null
-        ? null
-        : '${original['businessDate']} · $kind · ${restoredMoney(original['amountMinor'] as String)}';
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      title: Text('第 ${row['record']} 条 · $restriction'),
-      subtitle: detail == null ? null : Text(detail),
-    );
-  }
-
-  List<Widget> _undoPreview(String task, bool enabled) {
-    final page = _undoPage;
-    final next = page?['next'] as Map<String, dynamic>?;
-    return [
-      OutlinedButton(
-        onPressed: _busy
-            ? null
-            : () => setState(() {
-                _credential.clear();
-                _undoTask = null;
-                _undoPage = null;
-                _message = null;
-              }),
-        child: const Text('返回导入任务'),
-      ),
-      SelectableText('原任务 $task'),
-      const Text('预览按原 CSV 记录号显示导入时的内容及当前撤销资格。'),
-      if (page != null)
-        for (final row in (page['rows'] as List).cast<Map<String, dynamic>>())
-          _undoRecord(row),
-      if (next != null)
-        OutlinedButton(
-          onPressed: enabled ? () => _previewUndo(task, cursor: next) : null,
-          child: const Text('下一页记录'),
-        ),
-      OutlinedButton(
-        onPressed: enabled ? () => _previewUndo(task) : null,
-        child: const Text('重新核对预览'),
-      ),
-    ];
-  }
-
   @override
   Widget build(BuildContext context) {
     final selected = _selection != null;
     final unlockedInput = !_busy && (selected || _credential.text.isNotEmpty);
-    final undoTask = _undoTask;
     return Scaffold(
-      appBar: AppBar(title: Text(undoTask == null ? 'CSV 导入任务' : '受限撤销预览')),
+      appBar: AppBar(title: const Text('CSV 导入任务')),
       body: SafeArea(
         child: ListView(
           controller: _scroll,
           padding: const EdgeInsets.all(20),
           children: [
-            if (undoTask == null)
-              const Text('内部验证仅使用合成 CSV。确认后，原文件内容会保存在本机加密账簿。'),
+            const Text('内部验证仅使用合成 CSV。确认后，原文件内容会保存在本机加密账簿。'),
             if (_message != null)
               Semantics(liveRegion: true, child: Text(_message!)),
             if (_busy) const LinearProgressIndicator(),
@@ -629,16 +542,11 @@ class _CsvTasksPageState extends State<CsvTasksPage>
                 ),
               ),
             ],
-            if (undoTask != null)
-              ..._undoPreview(undoTask, unlockedInput)
-            else
-              OutlinedButton(
-                onPressed: unlockedInput ? () => _load() : null,
-                child: const Text('核对账簿与任务'),
-              ),
-            if (!selected &&
-                undoTask == null &&
-                (_version == 1 || _version == 2)) ...[
+            OutlinedButton(
+              onPressed: unlockedInput ? () => _load() : null,
+              child: const Text('核对账簿与任务'),
+            ),
+            if (!selected && (_version == 1 || _version == 2)) ...[
               Text(
                 _version == 1
                     ? '首次导入前，请先在账簿中保存独立加密归档，再选择该文件核对并升级。'
@@ -658,7 +566,7 @@ class _CsvTasksPageState extends State<CsvTasksPage>
                 ),
               ],
             ],
-            if (undoTask == null && _target != null) ...[
+            if (_target != null) ...[
               FilledButton(
                 onPressed: _busy ? null : _newPlan,
                 child: const Text('新建 CSV 导入任务'),

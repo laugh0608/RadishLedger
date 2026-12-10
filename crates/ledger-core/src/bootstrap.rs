@@ -139,6 +139,12 @@ pub enum Action {
         task: String,
         cursor: Option<crate::csv_undo::PreviewCursor>,
     },
+    CsvUndo {
+        unlock: Unlock,
+        target: String,
+        task: String,
+        operation: crate::csv_undo::Operation,
+    },
     UpgradeCsvStorage {
         unlock: Unlock,
         input_directory: Option<PathBuf>,
@@ -665,6 +671,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         return Err(CoreError::new("abi_mismatch", "bootstrap 实验 ABI 不兼容"));
     }
     let limit = match request.action {
+        Action::CsvUndo { ref operation, .. } => operation.input_limit(),
         Action::InspectCsvInput { .. } => csv_import::MAX_INPUT_BYTES,
         #[cfg(not(target_os = "ios"))]
         Action::SelectedLedger {
@@ -867,6 +874,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         | Action::ReadMonth { unlock, .. }
         | Action::CsvImport { unlock, .. }
         | Action::PreviewCsvUndo { unlock, .. }
+        | Action::CsvUndo { unlock, .. }
         | Action::CsvReferences { unlock }
         | Action::PreviewCsv { unlock, .. } => {
             if request.expected_identity.is_none() || matches!(unlock, Unlock::System) {
@@ -961,6 +969,36 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         report["vault"] = json!(b.vault);
         report["device"] = json!(b.device);
         report["ready"] = json!(true);
+        return Ok(Reply::public(report));
+    }
+    if let Action::CsvUndo {
+        target,
+        task,
+        operation,
+        ..
+    } = &request.action
+    {
+        let root = b.root(&files, unlock, operation.credential(input)?)?;
+        let mut store = b.open_local_query(&files, &root)?;
+        if store.fixture_digest()?.is_some() {
+            return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
+        }
+        let (version, _) = store.local_csv_storage()?;
+        if version != 3 {
+            return Err(CoreError::new(
+                "unsupported_schema",
+                "受限撤销需要普通账簿版本 3",
+            ));
+        }
+        if operation.writable() {
+            store = b.open(&files, &root, true)?;
+        }
+        let mut report = operation.run(&mut store, target, task, input)?;
+        report["vault"] = json!(b.vault);
+        report["device"] = json!(b.device);
+        report["ready"] = json!(true);
+        report["target"] = json!(target);
+        report["importTask"] = json!(task);
         return Ok(Reply::public(report));
     }
     if let Action::PreviewCsv { preview, .. } = &request.action {
