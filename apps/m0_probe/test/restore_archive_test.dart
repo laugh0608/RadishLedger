@@ -230,7 +230,7 @@ void main() {
     );
   });
 
-  testWidgets('设备认证取消后续作同一候选，核对备份后可升级并重开', (tester) async {
+  testWidgets('已选账簿经认证升级、发布首批，重开后按原起点取回回执', (tester) async {
     final root = Directory.systemTemp.createTempSync('rl_restore_candidate_');
     addTearDown(() => root.deleteSync(recursive: true));
     final cache = Directory('${root.path}/cache')..createSync();
@@ -527,11 +527,20 @@ void main() {
     expect(find.text('净资产 ¥12.34'), findsWidgets);
     expect(find.text('本机待发送意图 1'), findsOneWidget);
 
-    final tasks = find.text('CSV 导入任务');
-    await Scrollable.ensureVisible(tester.element(tasks), alignment: 0.5);
-    await tester.pump();
-    await tester.tap(tasks.hitTestable());
-    await tester.pumpAndSettle();
+    await _tap(tester, '新建分类');
+    await fill('分类名称', '合成餐饮');
+    await _tap(tester, '保存到本机');
+    await _until(tester, () => find.text('已保存到本机').evaluate().isNotEmpty);
+
+    Future<void> openTasks() async {
+      final button = find.widgetWithText(OutlinedButton, 'CSV 导入任务');
+      await Scrollable.ensureVisible(tester.element(button), alignment: 0.5);
+      await tester.pump();
+      await tester.tap(button.hitTestable());
+      await tester.pumpAndSettle();
+    }
+
+    await openTasks();
     expect(find.widgetWithText(TextField, '本地口令'), findsNothing);
     cancelNextRead = true;
     await _tap(tester, '核对账簿与任务');
@@ -542,5 +551,131 @@ void main() {
     await _tap(tester, '新建 CSV 导入任务');
     await tester.pumpAndSettle();
     expect(find.text('选择 CSV 文件'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // 登记合成任务沿用核心入口，界面验证聚焦于发布和回执恢复。
+    final selection = selected.selection!;
+    final open = {
+      'kind': 'openSelectedRestore',
+      'candidate': selection.candidate,
+      'selection': selection.id,
+    };
+    Future<Map<String, dynamic>> core(
+      Map<String, Object?> action, [
+      Uint8List? input,
+    ]) async {
+      final reply = await ledger.service.core(
+        action,
+        input ?? Uint8List.fromList(key!),
+      );
+      reply.requireSuccess();
+      reply.clear();
+      return reply.report;
+    }
+
+    final task = 'a' * 32;
+    final beforeBatch = (await tester.runAsync(() async {
+      final book = await core(open);
+      final refs = (await core(
+        selection.action({'kind': 'csvReferences'}),
+      ))['references'];
+      final csv = utf8.encode(
+        'kind,amount,date,currency,account,category\n'
+        'E,1.01,2026-11-02,CNY,C,F\nE,2.02,2026-11-03,CNY,C,F\nE,3.03,2026-11-04,CNY,C,F\n',
+      );
+      final plan = <String, Object?>{
+        'target': book['csvTargetId'],
+        'task': task,
+        'batch_size': 2,
+        'preview': {
+          'sequence': refs['sequence'],
+          'file_bytes': csv.length,
+          'credential_bytes': key!.length,
+        },
+      };
+      final choices = {
+        'hasHeader': true,
+        'fields': ['kind', 'amount', 'date', 'currency', 'account', 'category'],
+        'kinds': ['expense'],
+        'accounts': [
+          (refs['accounts'] as List).singleWhere(
+            (ref) => ref['name'] == '合成现金',
+          )['id'],
+        ],
+        'categories': [
+          (refs['categories'] as List).singleWhere(
+            (ref) => ref['name'] == '合成餐饮',
+          )['id'],
+        ],
+      };
+      Future<Map<String, dynamic>> prepare(String kind, {Object? proof}) =>
+          core(
+            selection.action({
+              'kind': 'csvImport',
+              'operation': {'kind': kind, ...plan, 'proof': ?proof},
+            }),
+            Uint8List.fromList([
+              ...key!,
+              ...csv,
+              ...utf8.encode(
+                jsonEncode({
+                  'choices': choices,
+                  'namespace': 'sample',
+                  'decisions': proof == null
+                      ? null
+                      : ['skip', 'import', 'import'],
+                }),
+              ),
+            ]),
+          );
+      final review = await prepare('review');
+      await prepare('register', proof: review['proof']);
+      return book;
+    }))!;
+
+    Future<void> loadTasks() async {
+      await _tap(tester, '核对账簿与任务');
+      await _until(tester, () => find.text('任务 $task').evaluate().isNotEmpty);
+    }
+
+    await loadTasks();
+    expect(find.text('首批处理第 1–2 条。'), findsOneWidget);
+    cancelNextRead = true;
+    await _tap(tester, '发布首批');
+    await _until(tester, () => find.text('已取消本次认证。').evaluate().isNotEmpty);
+    await loadTasks();
+    expect(find.text('共 3 条 · 已导入 0 · 已跳过 0'), findsOneWidget);
+    final beforePublish = reads;
+    await _tap(tester, '发布首批');
+    await _until(
+      tester,
+      () => find.text('第 1–2 条已发布。导入 1 条，跳过 1 条。').evaluate().isNotEmpty,
+    );
+    expect(reads, beforePublish + 1);
+    expect(find.textContaining('下一批从第 3 条开始'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(const InternalLedgerApp());
+    await _until(tester, () => find.text('打开恢复后的活动账簿').evaluate().isNotEmpty);
+    await _tap(tester, '打开恢复后的活动账簿');
+    await _until(tester, () => find.text('解锁活动账簿').evaluate().isNotEmpty);
+    await _tap(tester, '解锁活动账簿');
+    await _until(tester, () => find.text('净资产 ¥10.32').evaluate().isNotEmpty);
+    await openTasks();
+    await loadTasks();
+    expect(find.text('发布首批'), findsNothing);
+    await _tap(tester, '重试首批并核对回执');
+    await _until(
+      tester,
+      () => find.text('第 1–2 条已取回原回执。导入 1 条，跳过 1 条。').evaluate().isNotEmpty,
+    );
+    expect(find.textContaining('下一批从第 3 条开始'), findsOneWidget);
+    final persisted = (await tester.runAsync(() => core(open)))!;
+    expect(persisted['sequence'], (beforeBatch['sequence'] as int) + 1);
+    expect(
+      persisted['activeQueueCount'],
+      (beforeBatch['activeQueueCount'] as int) + 1,
+    );
   });
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'bootstrap.dart';
@@ -275,40 +276,69 @@ class _CsvTasksPageState extends State<CsvTasksPage>
     }
   });
 
-  Future<void> _change(Map<String, dynamic> task, {bool? paused}) => _run((
-    epoch,
-  ) async {
+  Future<void> _change(
+    Map<String, dynamic> task, {
+    bool? paused,
+    int? first,
+  }) => _run((epoch) async {
+    final selection = _selection;
     final id = task['id'];
     final target = _target!;
+    final firstRecord = first ?? task['nextRecord'];
     final operation = <String, Object?>{
       'kind': paused == null ? 'publish' : 'pause',
       'target': target,
       'task': id,
-      if (paused == null) 'first': task['nextRecord'] else 'paused': paused,
+      if (paused == null) 'first': firstRecord else 'paused': paused,
     };
+    Uint8List? input;
+    var submitted = false;
     try {
-      final result = await _call(operation, _take(_credential));
+      input = selection == null
+          ? _take(_credential)
+          : await _authenticate(selection);
+      _check(epoch);
+      submitted = true;
+      final result = await _call(operation, input);
       _check(epoch);
       final updated = result['task'] as Map<String, dynamic>;
       if (updated['id'] != id || updated['targetId'] != target) {
         throw const BootstrapFailure('selection_changed');
       }
+      if (paused == null) {
+        final receipt = result['batch'] as Map;
+        if (receipt['firstRecord'] != firstRecord) {
+          throw const BootstrapFailure('invalid_response');
+        }
+        final status = receipt['replayed'] == true ? '已取回原回执' : '已发布';
+        _message =
+            '第 ${receipt['firstRecord']}–${receipt['lastRecord']} 条$status。导入 ${receipt['imported']} 条，跳过 ${receipt['skipped']} 条。';
+      }
       _tasks = [
         for (final t in _tasks)
           if (t['id'] == id) updated else t,
       ];
-      if (paused == null) {
-        final receipt = result['batch'] as Map;
-        _message =
-            '第 ${receipt['firstRecord']}–${receipt['lastRecord']} 条已核对：导入 ${receipt['imported']} 条，跳过 ${receipt['skipped']} 条。';
-      }
-    } catch (_) {
+    } catch (error) {
       if (mounted && epoch == _epoch) {
         _tasks = [];
         _target = null;
         _version = null;
+        _more = false;
+        if (selection != null &&
+            submitted &&
+            (error is! BootstrapFailure ||
+                error.code == 'invalid_response' ||
+                error.code == 'csv_batch_committed')) {
+          throw const BootstrapFailure(
+            'csv_batch_unconfirmed',
+            null,
+            '首批发布结果待核对。请重新核对原任务，再按首批起点重试。',
+          );
+        }
       }
       rethrow;
+    } finally {
+      input?.fillRange(0, input.length, 0);
     }
   });
 
@@ -330,7 +360,7 @@ class _CsvTasksPageState extends State<CsvTasksPage>
             ? '重新解锁可核对已登记任务及下一批起点。'
             : _selection == null
             ? '已登记任务 $registered。重新解锁后可发布第一批。'
-            : '已登记任务 $registered。可重新解锁核对，或返回账簿保存归档。',
+            : '已登记任务 $registered。核对任务后可发布首批。',
       );
     }
   }
@@ -410,6 +440,25 @@ class _CsvTasksPageState extends State<CsvTasksPage>
                 Text(
                   '共 ${task['total']} 条 · 已导入 ${task['imported']} · 已跳过 ${task['skipped']}',
                 ),
+                if (selected &&
+                    task['nextRecord'] == 1 &&
+                    task['state'] == 'ready') ...[
+                  Text(
+                    '首批处理第 1–${min(task['total'] as int, task['batchSize'] as int)} 条。',
+                  ),
+                  FilledButton(
+                    onPressed: unlockedInput
+                        ? () => _change(task, first: 1)
+                        : null,
+                    child: const Text('发布首批'),
+                  ),
+                ] else if (selected && (task['nextRecord'] as int) > 1)
+                  OutlinedButton(
+                    onPressed: unlockedInput
+                        ? () => _change(task, first: 1)
+                        : null,
+                    child: const Text('重试首批并核对回执'),
+                  ),
                 if (task['state'] == 'complete')
                   const Text('已全部处理')
                 else ...[
