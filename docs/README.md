@@ -29,6 +29,7 @@
 | Android 普通账簿如何录入、修改、删除和恢复转账及退款 | [整笔转账](development/mobile-core-prototype.md#821-普通账簿整笔转账) · [跨月退款](development/mobile-core-prototype.md#822-普通账簿跨月退款) · [A04 与 A02 验收动作](design/mobile-experience.md#131-普通账簿手动转账与退款) |
 | Android 普通账簿如何核对余额并记录固定差额 | [对账流程](development/mobile-core-prototype.md#824-普通账簿固定差额对账) · [对账的账务含义](domain-model.md#5-账户分类与对账) |
 | 如何修改期初并核对历史影响 | [期初余额修改](development/mobile-core-prototype.md#825-普通账簿期初余额修改) · [界面验收](design/mobile-experience.md#133-修改期初余额) |
+| 如何从月报核对支出分类净额 | [已有月汇总](development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计) · [明细下钻验收设计](design/mobile-experience.md#135-普通账簿月报支出分类明细) |
 | 如何改名、归档或重新启用账户与分类 | [管理流程及回执兼容](development/mobile-core-prototype.md#826-普通账簿账户和分类管理) · [A06 操作](design/mobile-experience.md#134-账户和分类管理) |
 | 手机布局、家族视觉和私有参考如何约束 | [移动端 UI 规范](design/mobile-experience.md)、[UI 采用决策](adr/0003-ui-family-and-private-references.md) |
 | 日常开发、分支、版本和验证怎么做 | [开发规范](development/README.md) |

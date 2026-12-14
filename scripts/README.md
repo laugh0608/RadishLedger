@@ -43,7 +43,7 @@ Issue 表单继续使用 JSON-compatible YAML，按 JSON 完整解析。其他�
 
 `PR Checks` 在合并候选执行 `check-repo`，提交检查不把 GitHub 合成 merge commit 当作用户提交。真实 merge commit 根据父提交数量豁免 Conventional Commits；单父提交即使以 `Merge` 开头也不能绕过检查。PR 范围拒绝已知 AI 的 `Co-authored-by` 署名。
 
-`Repo Hygiene` 在 PR 上先执行 `bash .radish-assets/check.sh --range "$RADISH_ASSET_BASE" "$RADISH_ASSET_HEAD"`。两个环境变量分别取自 PR 的 base SHA 和 head SHA。治理校验固定这一步的位置、事件条件和调用，完整仓库检查在 PR 与手动触发时均执行。
+`Repo Hygiene` 在 PR 上先执行 `bash .radish-assets/check.sh --range "$RADISH_ASSET_BASE" "$RADISH_ASSET_HEAD"`。两个环境变量分别取自 PR 的 base SHA 和 head SHA。[资产检查脚本](../.radish-assets/check.sh)按提交检查，同一路径的内容若与任一父提交相同，沿用父提交的检查结果。合并时新产生的内容仍须检查。治理校验固定这一步的位置、事件条件和调用，完整仓库检查在 PR 与手动触发时均执行。
 
 workflow 在独立 runner 并行运行 `Repo Hygiene`、`Core Quality` 和 `Mobile Quality`。`Core Quality` 使用 `rust-toolchain.toml` 对应的 Rust 执行 `check-core`，`Mobile Quality` 使用同版 Rust 与 [setup-flutter-ci.py](setup-flutter-ci.py) 固定的 Flutter revision 执行 `check-mobile`。设置脚本只接受 GitHub Actions 环境，在 RUNNER_TEMP 准备 SDK。`Candidate Quality` 必须 `always()` 等待三项，只接受三项全部 `success`。检查器验证组件与聚合、权限、凭据、Action pin 和触发契约。负向回归实际执行聚合脚本，覆盖任一组件失败、取消、跳过或缺失。
 
@@ -213,7 +213,7 @@ Android 的 `lib/main.dart` 使用 `--dart-define=RADISH_INTERNAL_LEDGER=true` �
 
 完整流水可用 `cargo test --locked -p radishledger-core --lib entry_pages_cover_ties_boundaries_and_reject_stale_reads` 复验同日排序、分页边界和并发变更。上述 Flutter 宿主入口覆盖从已打开的账簿浏览历史、取消翻页、错口令及重新解锁。[完整流水契约](../docs/development/mobile-core-prototype.md#84-普通收支的完整流水)
 
-月汇总可用 `cargo test --locked -p radishledger-core --lib local_month_summaries_match_the_shared_checkpoints` 对照 A01、A02、A06、A08，覆盖期初、转账、跨月退款、归档改名和跨月编辑。Flutter 的 `test/internal_ledger_test.dart` 经真实薄桥接验证选月、空月、拒绝与重新解锁，以及删除后的分类净额。[月汇总契约](../docs/development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计)
+月汇总可用 `cargo test --locked -p radishledger-core --lib local_month_summaries_match_the_shared_checkpoints` 对照 A01、A02、A06、A08，覆盖期初、转账、跨月退款、归档改名和跨月编辑。Flutter 的 `test/internal_ledger_test.dart` 经真实薄桥接验证选月、空月、拒绝与重新解锁，以及删除后的分类净额。`monthly report keeps refund signs` 是独立的 Flutter 数据解析用例，核对退款符号、零金额分类和有活动时的零净支出。上述用例不覆盖明细查询和分页。[月汇总契约](../docs/development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计)
 
 授权并核对隔离 Android 目标后，在 `apps/m0_probe` 执行 `flutter test --no-pub -d <已确认的模拟器> integration_test/internal_ledger_test.dart`。先按 debug 模式生成 Flutter 插件登记，避免复用 release 模式的生成文件。执行会安装 Android 测试包，测试期间口令和恢复材料只在测试进程内使用。该入口核对同进程页面重建及 A11 保全。正常 release 的实际键盘、后台和 App 新 PID 证据单独记录，按实际包及覆盖动作取证。[设备验收范围](../docs/development/mobile-core-prototype.md#8-android-内部账簿的创建与重开)
 
