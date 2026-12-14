@@ -13,8 +13,10 @@ class LocalBook {
     this._categories,
     this.balances,
     this.firstPage,
+    this.deletedTransfers,
     this.lastSaveCommitted,
     this.readOnly,
+    this.ordinary,
   );
 
   factory LocalBook.fromReport(Map<String, dynamic> report) {
@@ -22,14 +24,25 @@ class LocalBook {
     if (book is! Map<String, dynamic>) {
       throw const BootstrapFailure('invalid_response');
     }
-    return LocalBook._(
+    final result = LocalBook._(
       _references(book['accounts'] as List),
       _references(book['categories'] as List),
       Map<String, String>.from(book['balancesMinor'] as Map),
       EntryPage.fromJson(book, index: 0),
+      book['deletedTransfers'] == null
+          ? null
+          : EntryPage.fromJson(
+              book['deletedTransfers'],
+              index: 0,
+              deleted: true,
+            ),
       report['lastSaveCommitted'] as bool?,
       report['fixtureComplete'] == true,
+      book['ordinary'] as bool,
     );
+    result._validate(result.firstPage);
+    if (result.deletedTransfers case final deleted?) result._validate(deleted);
+    return result;
   }
 
   static Map<String, _Reference> _references(List rows) => {
@@ -45,30 +58,61 @@ class LocalBook {
   final Map<String, _Reference> _categories;
   final Map<String, String> balances;
   final EntryPage firstPage;
+  final EntryPage? deletedTransfers;
 
-  EntryPage readPage(Map<String, dynamic> report, int index) {
-    final page = EntryPage.fromJson(report['entryPage'], index: index);
-    if (page.sequence != firstPage.sequence ||
-        page._entries.any(
-          (row) =>
-              !_accounts.containsKey(row.accountId) ||
-              !_categories.containsKey(row.categoryId),
-        )) {
+  EntryPage readPage(
+    Map<String, dynamic> report,
+    int index, {
+    bool deleted = false,
+  }) {
+    final page = EntryPage.fromJson(
+      report['entryPage'],
+      index: index,
+      deleted: deleted,
+    );
+    _validate(page);
+    return page;
+  }
+
+  void _validate(EntryPage page) {
+    if (page.sequence != firstPage.sequence) {
       throw const BootstrapFailure('invalid_response');
     }
-    return page;
+    for (final row in page._entries) {
+      if (!_accounts.containsKey(row.accountId) ||
+          (row.transfer
+              ? !_accounts.containsKey(row.toAccountId) ||
+                    row.accountId == row.toAccountId
+              : page.deleted ||
+                    !_categories.containsKey(row.categoryId) ||
+                    !_entryKinds.containsKey(row.kind))) {
+        throw const BootstrapFailure('invalid_response');
+      }
+    }
   }
 
   final bool? lastSaveCommitted;
   final bool readOnly;
+  final bool ordinary;
 }
 
 class EntryPage {
-  EntryPage._(this.index, this.sequence, this.hasMore, this._entries);
+  EntryPage._(
+    this.index,
+    this.sequence,
+    this.hasMore,
+    this.deleted,
+    this._entries,
+  );
 
-  factory EntryPage.fromJson(dynamic value, {required int index}) {
+  factory EntryPage.fromJson(
+    dynamic value, {
+    required int index,
+    bool deleted = false,
+  }) {
     if (value is! Map<String, dynamic> ||
         value['pageIndex'] != index ||
+        value['deleted'] != deleted ||
         value['sequence'] is! int ||
         value['hasMore'] is! bool ||
         value['recentEntries'] is! List) {
@@ -78,6 +122,7 @@ class EntryPage {
       index,
       value['sequence'] as int,
       value['hasMore'] as bool,
+      deleted,
       [
         for (final row
             in (value['recentEntries'] as List).cast<Map<String, dynamic>>())
@@ -89,6 +134,7 @@ class EntryPage {
   final int index;
   final int sequence;
   final bool hasMore;
+  final bool deleted;
   final List<_BookEntry> _entries;
 }
 
@@ -100,8 +146,11 @@ class _BookEntry {
       revisionId = row['revisionId'] as String,
       kind = row['kind'] as String,
       businessDate = row['businessDate'] as String,
-      accountId = row['accountId'] as String,
-      categoryId = row['categoryId'] as String,
+      accountId =
+          row[row['kind'] == 'transfer' ? 'fromAccountId' : 'accountId']
+              as String,
+      toAccountId = row['toAccountId'] as String?,
+      categoryId = row['categoryId'] as String?,
       amountMinor = row['amountMinor'] as String;
 
   final String id;
@@ -109,17 +158,24 @@ class _BookEntry {
   final String kind;
   final String businessDate;
   final String accountId;
-  final String categoryId;
+  final String? categoryId;
+  final String? toAccountId;
+  bool get transfer => kind == 'transfer';
+  String get label => transfer ? '转账' : _entryKinds[kind]!;
   final String amountMinor;
 
-  String describe(LocalBook book) =>
-      '$businessDate · ${_directions[kind]} · ${_yuan(amountMinor)}\n'
-      '${book._accounts[accountId]!.name} · ${book._categories[categoryId]!.name}';
+  String describe(LocalBook book) {
+    final account = book._accounts[accountId]!.name;
+    final detail = transfer
+        ? '$account → ${book._accounts[toAccountId]!.name}'
+        : '$account · ${book._categories[categoryId]!.name}';
+    return '$businessDate · $label · ${_yuan(amountMinor)}\n$detail';
+  }
 }
 
 enum _MonthView { choose, report }
 
-enum _Form { account, category, entry, revise, delete }
+enum _Form { account, category, entry, revise, delete, transfer, restore }
 
 const _accountKinds = {
   'cash': '现金',
@@ -128,6 +184,7 @@ const _accountKinds = {
   'credit_card': '信用卡',
 };
 const _directions = {'expense': '支出', 'income': '收入'};
+const _entryKinds = {..._directions, 'refund': '退款'};
 
 String _yuan(String minor, {bool currencySign = true}) {
   final negative = minor.startsWith('-');
@@ -155,6 +212,7 @@ class LocalBookPanel extends StatefulWidget {
     required this.clearMessage,
     required this.save,
     required this.readPage,
+    this.readDeletedTransfers,
     required this.readMonth,
     required this.export,
     required this.openCsvPreview,
@@ -171,6 +229,7 @@ class LocalBookPanel extends StatefulWidget {
   final String? message;
   final VoidCallback clearMessage;
   final Future<EntryPage?> Function(int) readPage;
+  final Future<EntryPage?> Function(int)? readDeletedTransfers;
   final Future<MonthlySummary?> Function(String) readMonth;
   final Future<bool> Function(Map<String, Object?>) save;
 
@@ -201,6 +260,7 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
   String _direction = 'expense';
   String? _account;
   String? _category;
+  String? _destination;
   String? _referenceId;
   Map<String, String>? _writeIdentity;
   bool _confirmDiscard = false;
@@ -263,7 +323,11 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
 
   void _navigate(int index) {
     if (index == 0) {
-      _showPage(widget.book.firstPage);
+      _showPage(
+        _history!.deleted
+            ? widget.book.deletedTransfers
+            : widget.book.firstPage,
+      );
       return;
     }
     widget.clearMessage();
@@ -271,7 +335,10 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
   }
 
   Future<void> _readPage(int index) async {
-    final page = await widget.readPage(index);
+    final read = _history!.deleted
+        ? widget.readDeletedTransfers!
+        : widget.readPage;
+    final page = await read(index);
     if (mounted && page != null) _showPage(page);
   }
 
@@ -280,9 +347,11 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
       if (!value.archived) key: value.name,
   };
 
+  String get _categoryKind => _direction == 'refund' ? 'expense' : _direction;
+
   Map<String, String> get _categories => {
     for (final MapEntry(:key, :value) in widget.book._categories.entries)
-      if (!value.archived && value.kind == _direction) key: value.name,
+      if (!value.archived && value.kind == _categoryKind) key: value.name,
   };
 
   void _open(_Form form, {_BookEntry? original}) {
@@ -299,7 +368,10 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
           DateTime.now().toIso8601String().substring(0, 10);
       _accountKind = 'cash';
       _direction = 'expense';
-      _account = _accounts.keys.firstOrNull;
+      _account = original?.accountId ?? _accounts.keys.firstOrNull;
+      _destination =
+          original?.toAccountId ??
+          _accounts.keys.where((id) => id != _account).firstOrNull;
       _category = null;
       _referenceId = null;
       _writeIdentity = null;
@@ -311,7 +383,7 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
     if (widget.busy) return;
     FocusManager.instance.primaryFocus?.unfocus();
     widget.credential.clear();
-    if (_form == _Form.delete) {
+    if (_form == _Form.delete || _form == _Form.restore) {
       widget.clearMessage();
       setState(() => _form = null);
       return;
@@ -325,8 +397,30 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
     'revisionId': _newId(),
   };
 
+  Map<String, Object?> _transferCommand(_Form form) => {
+    'kind': 'transfer',
+    'identity': _identity(),
+    'sequence': widget.book.firstPage.sequence,
+    'change': {
+      'action': switch (form) {
+        _Form.restore => 'restore',
+        _Form.delete => 'delete',
+        _ => _original == null ? 'record' : 'revise',
+      },
+      if (_original != null) 'previousRevisionId': _original!.revisionId,
+      if (form == _Form.transfer) ...{
+        'amountYuan': _amount.text,
+        'businessDate': _date.text,
+        'fromAccountId': _account,
+        'toAccountId': _destination,
+      },
+    },
+  };
+
   Future<void> _save(_Form form) async {
     final Map<String, Object?> command = switch (form) {
+      _Form.transfer || _Form.restore => _transferCommand(form),
+      _Form.delete when _original!.transfer => _transferCommand(form),
       _Form.account => {
         'kind': 'account',
         'id': _referenceId ??= _newId(),
@@ -408,12 +502,14 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
     String label,
     int limit, {
     TextInputType? keyboard,
+    ValueChanged<String>? onChanged,
   }) => TextField(
     controller: controller,
     enabled: !widget.busy,
     maxLength: limit,
     autocorrect: false,
     keyboardType: keyboard,
+    onChanged: onChanged,
     decoration: InputDecoration(labelText: label, counterText: ''),
   );
 
@@ -431,8 +527,95 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
     ),
   );
 
+  List<Widget> _transferFields(_Form form) {
+    final edit = form == _Form.transfer;
+    final deleting = form == _Form.delete;
+    final restoring = form == _Form.restore;
+    final original = _original;
+    final action = deleting
+        ? '删除'
+        : restoring
+        ? '恢复'
+        : original == null
+        ? '新增'
+        : '编辑';
+    final accounts = _accounts;
+    final same = _account == _destination;
+    final available =
+        accounts.containsKey(_account) && accounts.containsKey(_destination);
+    final ready =
+        deleting ||
+        (available &&
+            !same &&
+            _amount.text.isNotEmpty &&
+            _date.text.isNotEmpty);
+    String balance(String id) =>
+        '${widget.book._accounts[id]!.name}（当前 ${_yuan(widget.book.balances[id]!)}）';
+    return [
+      Text('$action转账', style: Theme.of(context).textTheme.titleMedium),
+      if (original != null)
+        Text(
+          '${restoring ? "已删除记录" : "原记录"}\n${original.describe(widget.book)}',
+        ),
+      if (edit) ...[
+        _choice(
+          '转出账户',
+          accounts,
+          accounts.containsKey(_account) ? _account : null,
+          (value) => setState(() => _account = value),
+        ),
+        _choice(
+          '转入账户',
+          accounts,
+          accounts.containsKey(_destination) ? _destination : null,
+          (value) => setState(() => _destination = value),
+        ),
+        _text(
+          _amount,
+          '金额（CNY）',
+          24,
+          keyboard: const TextInputType.numberWithOptions(decimal: true),
+          onChanged: (_) => setState(() {}),
+        ),
+        _text(_date, '业务日期（YYYY-MM-DD）', 10, onChanged: (_) => setState(() {})),
+      ],
+      if (!deleting && !available)
+        const Text('请核对双方账户是否仍可用。')
+      else if (same)
+        const Text('转出和转入必须选择不同账户。')
+      else ...[
+        if (original != null && !restoring)
+          Text(
+            '撤回原转账\n${balance(original.accountId)} 增加 ${_yuan(original.amountMinor)}\n${balance(original.toAccountId!)} 减少 ${_yuan(original.amountMinor)}',
+          ),
+        if (!deleting && _amount.text.isNotEmpty)
+          Text(
+            '${original != null && edit ? "改为以下转账" : "本次转账"}\n${balance(_account!)} 转出 ¥${_amount.text}\n${balance(_destination!)} 转入 ¥${_amount.text}',
+          ),
+        const Text('两侧余额同时更新，不计入日常收支。'),
+      ],
+      _credentialField(deleting || restoring ? action : '保存', enabled: ready),
+      FilledButton(
+        onPressed: widget.busy || !ready || _missingCredential
+            ? null
+            : () => _save(form),
+        child: Text(edit ? '确认转账' : '确认$action'),
+      ),
+      if (widget.message case final message?)
+        Semantics(liveRegion: true, child: Text(message)),
+      TextButton(
+        onPressed: widget.busy ? null : _askDiscard,
+        child: Text(edit ? '取消录入' : '取消$action'),
+      ),
+    ];
+  }
+
   List<Widget> _fields(_Form form) {
+    if (form == _Form.transfer || _original?.transfer == true) {
+      return _transferFields(form);
+    }
     final entry = form == _Form.entry;
+    final refund = entry && _direction == 'refund';
     final account = form == _Form.account;
     final deleting = form == _Form.delete;
     final hasReferences = !entry || (_account != null && _category != null);
@@ -444,6 +627,7 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
         _Form.entry => '记一笔',
         _Form.revise => '编辑收支',
         _Form.delete => '删除收支',
+        _Form.transfer || _Form.restore => throw StateError('转账使用独立表单'),
       }),
       if (_original case final original?) ...[
         Text('原记录\n${original.describe(widget.book)}'),
@@ -464,27 +648,33 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
           (value) => setState(() => _accountKind = value!),
         )
       else if (entry || form == _Form.category)
-        _choice('收支类型', _directions, _direction, (value) {
-          setState(() {
-            _direction = value!;
-            _category = null;
-          });
-        }),
+        _choice(
+          '收支类型',
+          entry && widget.book.ordinary ? _entryKinds : _directions,
+          _direction,
+          (value) {
+            setState(() {
+              _direction = value!;
+              _category = null;
+            });
+          },
+        ),
       if (entry) ...[
         _choice(
-          '资金账户',
+          refund ? '收款账户' : '资金账户',
           _accounts,
           _account,
           (value) => setState(() => _account = value),
         ),
         _choice(
-          '分类',
+          refund ? '支出分类' : '分类',
           _categories,
           _category,
           (value) => setState(() => _category = value),
           key: ValueKey(_direction),
         ),
-        if (noCategories) Text('请先新建${_directions[_direction]}分类。'),
+        if (noCategories) Text('请先新建${_directions[_categoryKind]}分类。'),
+        if (refund) const Text('按实际到账日期冲减当月分类支出，不修改原消费。'),
       ],
       if (!deleting && form != _Form.category) ...[
         _text(
@@ -496,7 +686,15 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
             signed: account,
           ),
         ),
-        _text(_date, account ? '生效日期（YYYY-MM-DD）' : '业务日期（YYYY-MM-DD）', 10),
+        _text(
+          _date,
+          account
+              ? '生效日期（YYYY-MM-DD）'
+              : refund
+              ? '到账日期（YYYY-MM-DD）'
+              : '业务日期（YYYY-MM-DD）',
+          10,
+        ),
       ],
       if (_needsCredential)
         _credentialField(deleting ? '删除' : '保存', enabled: hasReferences),
@@ -539,6 +737,13 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
                 : () => _open(_Form.entry),
             child: const Text('记一笔'),
           ),
+          if (widget.book.ordinary)
+            OutlinedButton(
+              onPressed: widget.busy || _accounts.length < 2
+                  ? null
+                  : () => _open(_Form.transfer),
+              child: const Text('转账'),
+            ),
         ],
       ),
     OutlinedButton(
@@ -568,7 +773,12 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
     if (book._categories.isEmpty) const Text('还没有分类。'),
     for (final category in book._categories.values)
       Text('${category.name} · ${_directions[category.kind]}'),
-    Text('最近收支（最多 20 笔）', style: Theme.of(context).textTheme.titleMedium),
+    if (book.deletedTransfers case final deleted?)
+      TextButton(
+        onPressed: widget.busy ? null : () => _showPage(deleted),
+        child: const Text('已删除的转账'),
+      ),
+    Text('最近流水（最多 20 笔）', style: Theme.of(context).textTheme.titleMedium),
     TextButton(
       onPressed: widget.busy ? null : () => _showPage(book.firstPage),
       child: const Text('查看完整流水'),
@@ -638,7 +848,7 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
 
   List<Widget> _historyView(LocalBook book, EntryPage page) => [
     Text(
-      '完整流水 · 第 ${page.index + 1} 页',
+      '${page.deleted ? '已删除的转账' : '完整流水'} · 第 ${page.index + 1} 页',
       style: Theme.of(context).textTheme.titleMedium,
     ),
     if (_requestedPage case final next?) ...[
@@ -685,22 +895,33 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
   ];
 
   List<Widget> _entryRows(LocalBook book, EntryPage page) => [
-    if (page._entries.isEmpty) const Text('还没有收支记录。'),
+    if (page._entries.isEmpty) const Text('还没有流水。'),
     for (final entry in page._entries) ...[
       Text(entry.describe(book)),
-      if (!book.readOnly)
+      if (page.deleted && !book.readOnly)
+        TextButton.icon(
+          icon: const Icon(Icons.restore),
+          label: const Text('恢复这笔转账'),
+          onPressed: widget.busy
+              ? null
+              : () => _open(_Form.restore, original: entry),
+        )
+      else if (!book.readOnly && entry.kind != 'refund')
         Wrap(
           children: [
             TextButton.icon(
               icon: const Icon(Icons.edit_outlined),
-              label: Text('编辑这笔${_directions[entry.kind]}'),
+              label: Text('编辑这笔${entry.label}'),
               onPressed: widget.busy
                   ? null
-                  : () => _open(_Form.revise, original: entry),
+                  : () => _open(
+                      entry.transfer ? _Form.transfer : _Form.revise,
+                      original: entry,
+                    ),
             ),
             TextButton.icon(
               icon: const Icon(Icons.delete_outline),
-              label: Text('删除这笔${_directions[entry.kind]}'),
+              label: Text('删除这笔${entry.label}'),
               onPressed: widget.busy
                   ? null
                   : () => _open(_Form.delete, original: entry),

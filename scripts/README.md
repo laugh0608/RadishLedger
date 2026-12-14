@@ -201,6 +201,8 @@ Android 的 `lib/main.dart` 使用 `--dart-define=RADISH_INTERNAL_LEDGER=true` �
 
 上述跨进程用例也会在普通收支删除提交前后强杀，重开后核对原流水或删除修订、余额、保存回执及原操作重放。`cargo test --locked -p radishledger-core --lib ordinary_delete_` 单独覆盖删除对月度分类汇总的影响、历史保全、过期与冲突拒绝，以及交易显式恢复后的旧删除重放。[普通收支删除契约](../docs/development/mobile-core-prototype.md#83-普通收支删除)
 
+普通账簿整笔转账用 `cargo test --locked --offline -p radishledger-core local_transfer --jobs 4` 复验 A04、提交前后强杀与原操作重放。另用 `--lib deleted_transfers_page` 核对删除修订分页，`--lib local_refund` 核对 A02。Flutter 在 `apps/m0_probe` 执行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name 普通转账`，验证余额过期、取消、恢复和退款分类。实际 Android release 另验。[转账](../docs/development/mobile-core-prototype.md#821-普通账簿整笔转账) · [退款](../docs/development/mobile-core-prototype.md#822-普通账簿跨月退款)
+
 完整流水可用 `cargo test --locked -p radishledger-core --lib entry_pages_cover_ties_boundaries_and_reject_stale_reads` 复验同日排序、分页边界和并发变更。上述 Flutter 宿主入口覆盖从已打开的账簿浏览历史、取消翻页、错口令及重新解锁。[完整流水契约](../docs/development/mobile-core-prototype.md#84-普通收支的完整流水)
 
 月汇总可用 `cargo test --locked -p radishledger-core --lib local_month_summaries_match_the_shared_checkpoints` 对照 A01、A02、A06、A08，覆盖期初、转账、跨月退款、归档改名和跨月编辑。Flutter 的 `test/internal_ledger_test.dart` 经真实薄桥接验证选月、空月、拒绝与重新解锁，以及删除后的分类净额。[月汇总契约](../docs/development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计)

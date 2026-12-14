@@ -595,6 +595,9 @@ fn kill_at_marker(marker: &Path, mut child: Child, point: &str) {
     assert!(!child.wait().unwrap().success());
 }
 
+#[path = "bootstrap/local_transfer.rs"]
+mod local_transfer;
+
 #[path = "bootstrap/csv_upgrade.rs"]
 mod csv_upgrade;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

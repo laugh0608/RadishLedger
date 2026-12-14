@@ -286,7 +286,7 @@ pub(super) fn run(
         registration.with_store(directory, input, writable, |mut store| {
             let content = match operation {
                 Operation::ReadEntries { index, sequence } => {
-                    json!({"ready":true,"entryPage":store.entry_page(index, sequence)?})
+                    json!({"ready":true,"entryPage":store.entry_page(index, sequence, false)?})
                 }
                 Operation::ReadMonth { month, sequence } => {
                     json!({"ready":true,"monthSummary":store.month_summary(month, sequence)?})

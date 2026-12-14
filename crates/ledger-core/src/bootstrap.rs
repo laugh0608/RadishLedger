@@ -109,6 +109,8 @@ pub enum Action {
     },
     ReadEntries {
         unlock: Unlock,
+        #[serde(default)]
+        deleted_transfers: bool,
         index: u32,
         sequence: i64,
     },
@@ -1029,10 +1031,13 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
             })));
         }
         Action::ReadEntries {
-            index, sequence, ..
+            index,
+            sequence,
+            deleted_transfers,
+            ..
         } => {
             let store = b.open_local_query(&files, &root)?;
-            let page = store.entry_page(index, sequence)?;
+            let page = store.entry_page(index, sequence, deleted_transfers)?;
             return Ok(Reply::public(
                 json!({"vault":b.vault,"device":b.device,"ready":true,"entryPage":page}),
             ));

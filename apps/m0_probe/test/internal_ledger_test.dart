@@ -514,7 +514,7 @@ void main() {
 
       await tester.pumpWidget(InternalLedgerApp(platform: platform));
       await open();
-      expect(find.text('还没有收支记录。'), findsOneWidget);
+      expect(find.text('还没有流水。'), findsOneWidget);
       await tap(find.widgetWithText(OutlinedButton, '新建账户'));
       await enter('账户名称', '合成银行');
       await choose('账户类型', '银行账户');
@@ -522,7 +522,7 @@ void main() {
       await enter('生效日期（YYYY-MM-DD）', '2026-01-01');
       await save();
       expect(find.text('合成银行 · 银行账户 · ¥1000.00'), findsOneWidget);
-      expect(find.text('还没有收支记录。'), findsOneWidget);
+      expect(find.text('还没有流水。'), findsOneWidget);
 
       await tap(find.widgetWithText(OutlinedButton, '新建分类'));
       await enter('分类名称', '临时分类');
@@ -658,6 +658,157 @@ void main() {
     },
   );
 
+  testWidgets('普通转账核对双方、拒绝旧余额、恢复整笔，退款只选支出分类', (tester) async {
+    final root = Directory.systemTemp.createTempSync('radish_transfer_widget_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final platform = UnavailableSystem(root);
+    late InternalLedger ledger;
+    late LedgerIdentity identity;
+    String id(int n) => n.toRadixString(16).padLeft(32, '0');
+    Map<String, String> write(int n) => {
+      'operationId': id(n),
+      'eventId': id(n + 1),
+      'revisionId': id(n + 2),
+    };
+    Future<Map<String, dynamic>> save(Map<String, Object?> command) => _report(
+      ledger.save(identity, LedgerUnlock.password, _bytes(_password), command),
+    );
+    await tester.runAsync(() async {
+      ledger = await InternalLedger.open(platform);
+      final created = await ledger.create(_bytes(_password));
+      try {
+        identity = InternalLedger.identity(created.report);
+        await _report(
+          ledger.confirm(identity, Uint8List.fromList(created.secret)),
+        );
+      } finally {
+        created.clear();
+      }
+      for (final (n, kind, name, amount) in [
+        (1, 'bank', 'A银行', '100'),
+        (2, 'cash', 'B现金', '0'),
+      ]) {
+        await save({
+          'kind': 'account',
+          'id': id(n),
+          'name': name,
+          'accountKind': kind,
+          'businessDate': '2026-01-01',
+          'amountYuan': amount,
+          'identity': write(10 * n),
+        });
+      }
+      await save({
+        'kind': 'category',
+        'id': id(3),
+        'categoryKind': 'expense',
+        'name': '购物',
+      });
+      await save({
+        'kind': 'category',
+        'id': id(4),
+        'categoryKind': 'income',
+        'name': '工资',
+      });
+    });
+    Future<void> tap(String label) async {
+      final target = find.text(label).last;
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pump();
+    }
+
+    Future<void> choose(String label, String value) async {
+      final target = find.ancestor(
+        of: find.text(label),
+        matching: find.byType(DropdownButtonFormField<String>),
+      );
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      expect(find.text('工资'), findsNothing);
+      await tap(value);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> enter(String label, String value) async {
+      final target = find.byWidgetPredicate(
+        (w) => w is TextField && w.decoration?.labelText == label,
+      );
+      await tester.ensureVisible(target);
+      await tester.enterText(target, value);
+      await tester.pump();
+    }
+
+    Future<void> submit(String field, String action, String result) async {
+      await enter(field, _password);
+      await tap(action);
+      await _until(
+        tester,
+        () =>
+            find.text(result).evaluate().isNotEmpty &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty,
+      );
+    }
+
+    Future<void> open() async {
+      await _until(tester, () => find.text('解锁本地账簿').evaluate().isNotEmpty);
+      await submit('本地口令', '打开账簿', '账簿已打开');
+    }
+
+    await tester.pumpWidget(InternalLedgerApp(platform: platform));
+    await open();
+    await tap('转账');
+    await enter('金额（CNY）', '20');
+    await enter('业务日期（YYYY-MM-DD）', '2026-01-05');
+    expect(find.textContaining('转出 ¥20'), findsOneWidget);
+    expect(find.textContaining('转入 ¥20'), findsOneWidget);
+    await tester.runAsync(
+      () => save({
+        'kind': 'entry',
+        'direction': 'expense',
+        'accountId': id(1),
+        'categoryId': id(3),
+        'businessDate': '2026-01-31',
+        'amountYuan': '5',
+        'identity': write(30),
+      }),
+    );
+    await submit('保存用本地口令', '确认转账', '账户余额可能已变化。请重新解锁并核对转账。');
+    await open();
+    expect(find.text('A银行 · 银行账户 · ¥95.00'), findsOneWidget);
+    await tap('转账');
+    await enter('金额（CNY）', '20');
+    await enter('业务日期（YYYY-MM-DD）', '2026-01-05');
+    await submit('保存用本地口令', '确认转账', '已保存到本机');
+    await tap('编辑这笔转账');
+    await enter('金额（CNY）', '30');
+    await submit('保存用本地口令', '确认转账', '已保存到本机');
+    await tap('删除这笔转账');
+    await tap('取消删除');
+    expect(find.text('B现金 · 现金 · ¥30.00'), findsOneWidget);
+    await tap('删除这笔转账');
+    await submit('删除用本地口令', '确认删除', '已删除整笔转账');
+    await tap('关闭账簿');
+    await open();
+    expect(find.text('B现金 · 现金 · ¥0.00'), findsOneWidget);
+    await tap('已删除的转账');
+    await tap('恢复这笔转账');
+    await submit('恢复用本地口令', '确认恢复', '已恢复整笔转账');
+    expect(find.text('2026-01-05 · 转账 · ¥30.00\nA银行 → B现金'), findsOneWidget);
+    expect(find.text('已删除的转账'), findsNothing);
+    await tap('记一笔');
+    await choose('收支类型', '退款');
+    await choose('支出分类', '购物');
+    await enter('到账日期（YYYY-MM-DD）', '2026-02-02');
+    await enter('金额（CNY）', '6');
+    await submit('保存用本地口令', '保存到本机', '已保存到本机');
+    await tap('关闭账簿');
+    await open();
+    expect(find.text('2026-02-02 · 退款 · ¥6.00\nA银行 · 购物'), findsOneWidget);
+    expect(find.text('A银行 · 银行账户 · ¥71.00'), findsOneWidget);
+  });
+
   testWidgets(
     'delete confirmation binds the displayed revision and clears credentials on cancel',
     (tester) async {
@@ -788,11 +939,11 @@ void main() {
         '口令或恢复材料不正确，也可能是封装损坏。原账簿已保留。',
       );
       await submit('确认删除', _password, '已删除这笔收支');
-      expect(find.text('还没有收支记录。'), findsOneWidget);
+      expect(find.text('还没有流水。'), findsOneWidget);
       expect(find.text('现金账户 · 现金 · ¥100.00'), findsOneWidget);
       await tap('关闭账簿');
       await submit('打开账簿', _password, '最近核对的保存已提交。');
-      expect(find.text('还没有收支记录。'), findsOneWidget);
+      expect(find.text('还没有流水。'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

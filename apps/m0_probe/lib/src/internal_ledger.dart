@@ -186,9 +186,11 @@ class InternalLedger {
     Uint8List input, {
     required int index,
     required int sequence,
+    bool deleted = false,
   }) => _authenticated(
     {
       'kind': 'readEntries',
+      if (deleted) 'deleted_transfers': true,
       'unlock': unlock.name,
       'index': index,
       'sequence': sequence,
