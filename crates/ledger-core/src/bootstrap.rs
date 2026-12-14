@@ -116,6 +116,10 @@ pub enum Action {
         index: u32,
         sequence: i64,
     },
+    PreviewAdjustment {
+        unlock: Unlock,
+        input: crate::store::local_ledger::AdjustmentInput,
+    },
     ReadMonth {
         unlock: Unlock,
         month: String,
@@ -415,8 +419,9 @@ impl Bootstrap {
     }
 
     fn local_report(&self, ready: bool, book: Option<BookView>, last_save: Option<bool>) -> Value {
+        let can_adjust = book.as_ref().is_some_and(|view| view.can_adjust);
         json!({"vault":self.vault,"device":self.device,"ready":ready,"book":book,
-            "lastSaveCommitted":last_save,"pid":std::process::id()})
+            "canAdjust":can_adjust,"lastSaveCommitted":last_save,"pid":std::process::id()})
     }
 
     fn inspect_local(&self, files: &Files, root: &Secret) -> Result<Value> {
@@ -875,6 +880,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         | Action::UpgradeCsvUndoStorage { unlock, .. }
         | Action::SaveLocal { unlock, .. }
         | Action::ReadEntries { unlock, .. }
+        | Action::PreviewAdjustment { unlock, .. }
         | Action::ReadMonth { unlock, .. }
         | Action::CsvImport { unlock, .. }
         | Action::PreviewCsvUndo { unlock, .. }
@@ -1056,6 +1062,16 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
             return Ok(Reply::public(
                 json!({"vault":b.vault,"device":b.device,"ready":true,"entryPage":page}),
             ));
+        }
+        Action::PreviewAdjustment { input, .. } => {
+            let store = b.open_local_query(&files, &root)?;
+            if store.fixture_digest()?.is_some() {
+                return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
+            }
+            let preview = store.preview_adjustment(input)?;
+            return Ok(Reply::public(json!({
+                "vault":b.vault,"device":b.device,"ready":true,"adjustment":preview
+            })));
         }
         Action::ReadMonth {
             month, sequence, ..

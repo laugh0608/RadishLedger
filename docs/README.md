@@ -27,6 +27,7 @@
 | 普通账簿如何升级、撤销导入并核对恢复 | [Android 操作](development/mobile-core-prototype.md#819-android-普通账簿受控升级与撤销预览)、[E07 限制](data-portability.md#14-android-普通账簿-csv-受限撤销接入评审)、[批次与恢复验收](validation/portability-cases.md#532-android-普通账簿撤销批次与独立恢复) |
 | 如何找回误删的收入或支出 | [已删除收支与恢复](development/mobile-core-prototype.md#823-普通账簿已删除收支的显式恢复) · [删除与历史](domain-model.md#6-删除恢复与历史) |
 | Android 普通账簿如何录入、修改、删除和恢复转账及退款 | [整笔转账](development/mobile-core-prototype.md#821-普通账簿整笔转账) · [跨月退款](development/mobile-core-prototype.md#822-普通账簿跨月退款) · [A04 与 A02 验收动作](design/mobile-experience.md#131-普通账簿手动转账与退款) |
+| Android 普通账簿如何核对余额并记录固定差额 | [对账流程](development/mobile-core-prototype.md#824-普通账簿固定差额对账) · [对账的账务含义](domain-model.md#5-账户分类与对账) |
 | 手机布局、家族视觉和私有参考如何约束 | [移动端 UI 规范](design/mobile-experience.md)、[UI 采用决策](adr/0003-ui-family-and-private-references.md) |
 | 日常开发、分支、版本和验证怎么做 | [开发规范](development/README.md) |
 | 协作、Git、PR、Rulesets 与自动化如何约束 | [治理导航](governance/README.md) |

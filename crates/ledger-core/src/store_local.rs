@@ -9,6 +9,10 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[path = "store_adjustment.rs"]
+pub(super) mod adjustment;
+pub use adjustment::{Adjustment, AdjustmentInput};
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WriteIdentity {
@@ -49,6 +53,10 @@ pub enum Direction {
     deny_unknown_fields
 )]
 pub enum LedgerCommand {
+    Adjustment {
+        identity: WriteIdentity,
+        preview: Adjustment,
+    },
     Account {
         id: String,
         account_kind: String,
@@ -146,6 +154,10 @@ impl SaveAttempt<'_> {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BookView {
     ordinary: bool,
+    #[serde(skip)]
+    pub(crate) can_adjust: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    adjustments: Option<BTreeMap<String, Adjustment>>,
     accounts: Vec<Reference>,
     categories: Vec<Reference>,
     balances_minor: BTreeMap<String, String>,
@@ -288,8 +300,12 @@ fn read_book(connection: &Connection) -> Result<BookView> {
     };
     let deleted_transfers = first_deleted(EntryList::DeletedTransfers)?;
     let deleted_entries = first_deleted(EntryList::DeletedEntries)?;
+    // 能否对账取决于布局，不能把这个差异当成升级前后的账务变化。
+    let adjustments = adjustment::latest(connection, version)?;
     Ok(BookView {
         ordinary,
+        can_adjust: adjustments.is_some(),
+        adjustments: adjustments.filter(|items| !items.is_empty()),
         accounts,
         categories,
         balances_minor,
@@ -649,6 +665,11 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         let (is_category, receipt_id) = match command {
+            LedgerCommand::Adjustment { identity, preview } => {
+                let write = preview.into_write(&tx, identity)?;
+                apply_write(&tx, &write, &mut |_| Ok(()))?;
+                (false, write.operation_id)
+            }
             LedgerCommand::Account {
                 id,
                 account_kind,

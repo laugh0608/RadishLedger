@@ -626,3 +626,186 @@ fn local_refund_a02_revises_deletes_and_restores_only_the_refund() {
     let conflict = serde_json::json!({"kind":"deleteEntry","identity":identity(),"previousRevisionId":restored});
     reject(&mut store, &conflict, "stale_candidates");
 }
+
+#[test]
+fn local_adjustment_a05_is_fixed_signed_and_replayable() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let key = DbKey::random().unwrap();
+    let path = dir.path().join("a05.db");
+    let mut store = Store::create_csv_experiment(&path, &key).unwrap();
+    let aliases = crate::probe::populate_snapshot_fixture(&mut store, "A05", "initial").unwrap();
+    let alias = |name| aliases.iter().find(|(_, v)| v.as_str() == name).unwrap().0;
+    let account = alias("cash");
+    let ids = || {
+        json!({"eventId":crate::random_id().unwrap(),"revisionId":crate::random_id().unwrap(),
+        "operationId":crate::random_id().unwrap()})
+    };
+    let preview = |s: &Store, target: &str| {
+        let input = serde_json::from_value(json!({"accountId":account,"targetYuan":target,
+            "businessDate":"2026-01-12","sequence":s.sequence().unwrap(),"reason":" 合成对账差额 "})).unwrap();
+        s.preview_adjustment(input)
+            .map(|a| serde_json::to_value(a).unwrap())
+    };
+    let save = |s: &mut Store, cmd: &Value| {
+        s.save_local(serde_json::from_value(cmd.clone()).unwrap(), |_| Ok(()))
+            .map(|b| serde_json::to_value(b).unwrap())
+    };
+    let before = store.content_digest().unwrap();
+    let planned = preview(&store, "130").unwrap();
+    assert_eq!(
+        planned,
+        json!({"accountId":account,"sequence":1,"observedBalanceMinor":"10000",
+        "targetBalanceMinor":"13000","deltaMinor":"3000","businessDate":"2026-01-12","reason":"合成对账差额"})
+    );
+    let command = json!({"kind":"adjustment","identity":ids(),"preview":planned});
+    for (field, bad, code) in [
+        ("deltaMinor", "2999", "invalid_adjustment"),
+        ("deltaMinor", "0", "no_adjustment"),
+        ("targetBalanceMinor", "-0", "invalid_amount"),
+        ("reason", " ", "invalid_reason"),
+        ("businessDate", "2026-02-29", "invalid_calendar_date"),
+    ] {
+        let mut invalid = command.clone();
+        invalid["preview"][field] = bad.into();
+        assert_eq!(save(&mut store, &invalid).unwrap_err().code, code);
+    }
+    let mut forged = command.clone();
+    forged["preview"]["observedBalanceMinor"] = "9000".into();
+    forged["preview"]["deltaMinor"] = "4000".into();
+    assert_eq!(
+        save(&mut store, &forged).unwrap_err().code,
+        "invalid_adjustment"
+    );
+    assert_eq!(
+        preview(&store, "-92233720368547758.08").unwrap_err().code,
+        "out_of_range"
+    );
+    assert_eq!(preview(&store, "100.00").unwrap()["deltaMinor"], "0");
+    assert_eq!(store.content_digest().unwrap(), before);
+    let after = save(&mut store, &command).unwrap();
+    assert_eq!(after["balancesMinor"][account], "13000");
+    assert_eq!(after["recentEntries"], json!([]));
+    assert_eq!(after["adjustments"][account], planned);
+    let month = |s: &Store| {
+        s.snapshot(&["2026-01".into()])
+            .unwrap()
+            .projection
+            .monthly_reports
+            .remove("2026-01")
+            .unwrap()
+    };
+    let report = month(&store);
+    assert_eq!(report.net_expense_minor, "0");
+    assert_eq!(report.income_minor, "0");
+    assert_eq!(report.surplus_minor, "0");
+    let old = preview(&store, "120").unwrap();
+    save(&mut store,&json!({"kind":"entry","identity":ids(),"direction":"expense",
+        "amountYuan":"10","businessDate":"2026-01-11","accountId":account,"categoryId":alias("dining")})).unwrap();
+    drop(store);
+    let mut store = Store::open(&path, &key).unwrap();
+    let digest = store.content_digest().unwrap();
+    let stale = json!({"kind":"adjustment","identity":ids(),"preview":old});
+    assert_eq!(
+        save(&mut store, &stale).unwrap_err().code,
+        "stale_observation"
+    );
+    let mut changed = command.clone();
+    changed["preview"]["reason"] = "另一原因".into();
+    assert_eq!(
+        save(&mut store, &changed).unwrap_err().code,
+        "operation_reused"
+    );
+    let replay = save(&mut store, &command).unwrap();
+    assert_eq!(replay["balancesMinor"][account], "12000");
+    assert_eq!(replay["adjustments"][account], planned);
+    assert_eq!(replay["recentEntries"].as_array().unwrap().len(), 1);
+    assert_eq!(store.content_digest().unwrap(), digest);
+    let report = month(&store);
+    assert_eq!(report.net_expense_minor, "1000");
+    assert_eq!(report.expense_categories_minor[alias("dining")], "1000");
+    assert_eq!(report.surplus_minor, "-1000");
+    let negative = preview(&store, "-0.01").unwrap();
+    assert_eq!(negative["deltaMinor"], "-12001");
+    let latest = save(
+        &mut store,
+        &json!({"kind":"adjustment","identity":ids(),"preview":negative}),
+    )
+    .unwrap();
+    assert_eq!(latest["balancesMinor"][account], "-1");
+    assert_eq!(latest["adjustments"][account], negative);
+    assert_eq!(month(&store), report);
+    store.archive(std::slice::from_ref(account), &[]).unwrap();
+    assert_eq!(preview(&store, "0").unwrap_err().code, "archived_reference");
+}
+
+#[test]
+fn local_adjustment_rejects_conflicts_and_books_without_note_support() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let key = DbKey::random().unwrap();
+    for version in [1, 3] {
+        let path = dir.path().join(format!("book-{version}.db"));
+        let mut store = if version == 1 {
+            Store::create(&path, &key)
+        } else {
+            Store::create_csv_undo_experiment(&path, &key)
+        }
+        .unwrap();
+        let aliases =
+            crate::probe::populate_snapshot_fixture(&mut store, "A05", "initial").unwrap();
+        let alias = |name| aliases.iter().find(|(_, v)| v.as_str() == name).unwrap().0;
+        let input = |sequence| {
+            serde_json::from_value(json!({"accountId":alias("cash"),
+            "targetYuan":"130","sequence":sequence,"reason":"合成原因","businessDate":"2026-01-12"})).unwrap()
+        };
+        let mut preview = json!({"sequence":1,"accountId":alias("cash"),"observedBalanceMinor":"10000",
+            "targetBalanceMinor":"13000","deltaMinor":"3000","businessDate":"2026-01-12","reason":"合成原因"});
+        let code = if version == 3 {
+            assert_eq!(
+                serde_json::to_value(store.preview_adjustment(input(1)).unwrap()).unwrap(),
+                preview
+            );
+            let prior = alias("open-cash-v1");
+            let mut event = store.revision_event(prior).unwrap().unwrap();
+            let branch = WriteIdentity {
+                operation_id: crate::random_id().unwrap(),
+                event_id: alias("open-cash").clone(),
+                revision_id: crate::random_id().unwrap(),
+            };
+            event.note = "已选修订".into();
+            store
+                .commit(&branch.write(Some(event.clone()), Some(prior.clone())))
+                .unwrap();
+            event.amount_minor = "10100".into();
+            store
+                .receive_candidate(
+                    alias("open-cash"),
+                    &crate::random_id().unwrap(),
+                    prior,
+                    &event,
+                )
+                .unwrap();
+            preview["sequence"] = store.sequence().unwrap().into();
+            "adjustment_conflict"
+        } else {
+            "adjustment_unavailable"
+        };
+        let digest = store.content_digest().unwrap();
+        assert_eq!(
+            store
+                .preview_adjustment(input(store.sequence().unwrap()))
+                .err()
+                .unwrap()
+                .code,
+            code
+        );
+        let command = serde_json::from_value(json!({"kind":"adjustment","identity":{
+            "operationId":crate::random_id().unwrap(),"eventId":crate::random_id().unwrap(),
+            "revisionId":crate::random_id().unwrap()},"preview":preview}))
+        .unwrap();
+        let result = store.save_local(command, |_| panic!("unexpected adjustment write"));
+        assert_eq!(result.err().unwrap().code, code);
+        assert_eq!(store.content_digest().unwrap(), digest);
+    }
+}

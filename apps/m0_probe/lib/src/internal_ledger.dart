@@ -219,6 +219,17 @@ class InternalLedger {
     expected,
   );
 
+  Future<BootstrapResult> previewAdjustment(
+    LedgerIdentity expected,
+    LedgerUnlock unlock,
+    Uint8List credential,
+    Map<String, Object?> input,
+  ) => _authenticated(
+    {'kind': 'previewAdjustment', 'unlock': unlock.name, 'input': input},
+    credential,
+    expected,
+  );
+
   Future<BootstrapResult> save(
     LedgerIdentity expected,
     LedgerUnlock unlock,

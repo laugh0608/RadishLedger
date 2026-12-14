@@ -920,6 +920,9 @@ fn apply_write(
                     "对账差额或观察版本无效",
                 ));
             }
+            if let Some(account) = &event.account_id {
+                local_ledger::adjustment::check_candidates(tx, account)?;
+            }
             let actual = read_snapshot(tx, &[])?.projection.balances_minor;
             if event
                 .account_id

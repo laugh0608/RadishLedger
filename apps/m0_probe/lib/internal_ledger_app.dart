@@ -115,6 +115,8 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
     BootstrapFailure(code: 'stale_month_summary') => '查询期间账务已变化。请重新解锁核对月汇总。',
     BootstrapFailure(code: 'stale_entry_page') => '翻页期间流水已变化。请重新解锁，从第一页核对。',
     BootstrapFailure(code: 'stale_observation') => '账户余额可能已变化。请重新解锁并核对流水。',
+    BootstrapFailure(code: 'adjustment_conflict') =>
+      '账户存在未解决的流水冲突。请先核对，暂时无法对账。',
     BootstrapFailure(code: 'stale_revision') => '这笔流水已变化。请重新解锁并核对最新记录。',
     BootstrapFailure(code: 'stale_candidates') => '这笔流水存在冲突。请重新解锁核对，本次操作未提交。',
     BootstrapFailure(
@@ -252,6 +254,8 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
               error is BootstrapFailure &&
                   (error.code == 'stale_revision' ||
                       error.code == 'stale_observation' ||
+                      error.code == 'adjustment_conflict' ||
+                      error.code == 'invalid_adjustment' ||
                       error.code == 'stale_candidates' ||
                       error.code == 'stale_entry_page' ||
                       error.code == 'stale_month_summary' ||
@@ -411,6 +415,21 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                     index,
                     list: list,
                   ),
+                  previewAdjustment: (input) async {
+                    AdjustmentPreview? preview;
+                    await _submit(
+                      (credential) => ledger.previewAdjustment(
+                        location!.identity!,
+                        _method,
+                        credential,
+                        input,
+                      ),
+                      canWrite: false,
+                      receiveQuery: (report) =>
+                          preview = book.checkAdjustment(report, input),
+                    );
+                    return preview;
+                  },
                   readMonth: (month) async {
                     MonthlySummary? summary;
                     final sequence = book.firstPage.sequence;
@@ -471,6 +490,7 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                     ),
                     canWrite: true,
                     savedMessage: switch (command) {
+                      {'kind': 'adjustment'} => '已保存固定差额，日常收支不变。',
                       {'kind': 'deleteEntry'} => '已删除这笔流水',
                       {'kind': 'restoreEntry'} => '已恢复这笔流水',
                       {'kind': 'transfer', 'change': {'action': 'delete'}} =>

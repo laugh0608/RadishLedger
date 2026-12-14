@@ -7,6 +7,8 @@ import 'bootstrap.dart';
 import 'internal_ledger.dart';
 import 'monthly_summary.dart';
 
+part 'adjustment_form.dart';
+
 class LocalBook {
   LocalBook._(
     this._accounts,
@@ -18,11 +20,13 @@ class LocalBook {
     this.lastSaveCommitted,
     this.readOnly,
     this.ordinary,
+    this.adjustments,
   );
 
   factory LocalBook.fromReport(Map<String, dynamic> report) {
     final book = report['book'];
-    if (book is! Map<String, dynamic>) {
+    if (book is! Map<String, dynamic> ||
+        (book['ordinary'] == true && report['canAdjust'] is! bool)) {
       throw const BootstrapFailure('invalid_response');
     }
     final result = LocalBook._(
@@ -47,8 +51,22 @@ class LocalBook {
       report['lastSaveCommitted'] as bool?,
       report['fixtureComplete'] == true,
       book['ordinary'] as bool,
+      AdjustmentPreview.latest(
+        book['adjustments'],
+        report['canAdjust'] == true,
+      ),
     );
     result._validate(result.firstPage);
+    if (result.adjustments case final records?) {
+      if (!result.ordinary ||
+          records.values.any(
+            (a) =>
+                !result._accounts.containsKey(a.accountId) ||
+                a.sequence >= result.firstPage.sequence,
+          )) {
+        throw const BootstrapFailure('invalid_response');
+      }
+    }
     if (result.deletedTransfers case final deleted?) result._validate(deleted);
     if (result.deletedEntries case final deleted?) result._validate(deleted);
     return result;
@@ -107,6 +125,23 @@ class LocalBook {
   final bool? lastSaveCommitted;
   final bool readOnly;
   final bool ordinary;
+  final Map<String, AdjustmentPreview>? adjustments;
+
+  AdjustmentPreview checkAdjustment(
+    Map<String, dynamic> report,
+    Map<String, Object?> input,
+  ) {
+    final preview = AdjustmentPreview.read(report['adjustment']);
+    if (adjustments == null ||
+        preview.accountId != input['accountId'] ||
+        preview.sequence != firstPage.sequence ||
+        preview.observed != balances[preview.accountId] ||
+        preview.businessDate != input['businessDate'] ||
+        preview.reason != input['reason']) {
+      throw const BootstrapFailure('invalid_response');
+    }
+    return preview;
+  }
 }
 
 class EntryPage {
@@ -236,6 +271,12 @@ String _newId() {
   ).join();
 }
 
+Map<String, String> _newIdentity([String? eventId]) => {
+  'operationId': _newId(),
+  'eventId': eventId ?? _newId(),
+  'revisionId': _newId(),
+};
+
 class LocalBookPanel extends StatefulWidget {
   const LocalBookPanel({
     super.key,
@@ -248,6 +289,7 @@ class LocalBookPanel extends StatefulWidget {
     required this.save,
     required this.readPage,
     this.readDeleted,
+    this.previewAdjustment,
     required this.readMonth,
     required this.export,
     required this.openCsvPreview,
@@ -266,6 +308,8 @@ class LocalBookPanel extends StatefulWidget {
   final Future<EntryPage?> Function(int) readPage;
   final Future<EntryPage?> Function(int, EntryList)? readDeleted;
   final Future<MonthlySummary?> Function(String) readMonth;
+  final Future<AdjustmentPreview?> Function(Map<String, Object?>)?
+  previewAdjustment;
   final Future<bool> Function(Map<String, Object?>) save;
 
   @override
@@ -278,6 +322,16 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
   final _date = TextEditingController();
   final _month = TextEditingController();
   bool _archiving = false;
+  String? _adjusting;
+  void _adjust(String? account, {bool saved = false}) {
+    widget.credential.clear();
+    if (!saved) widget.clearMessage();
+    setState(() {
+      _adjusting = account;
+      if (saved) _summary = null;
+    });
+  }
+
   bool get _needsCredential => widget.unlock != LedgerUnlock.system;
   bool get _missingCredential =>
       _needsCredential && widget.credential.text.isEmpty;
@@ -425,11 +479,8 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
     setState(() => _confirmDiscard = true);
   }
 
-  Map<String, String> _identity() => _writeIdentity ??= {
-    'operationId': _newId(),
-    'eventId': _original?.id ?? _newId(),
-    'revisionId': _newId(),
-  };
+  Map<String, String> _identity() =>
+      _writeIdentity ??= _newIdentity(_original?.id);
 
   Map<String, Object?> _transferCommand(_Form form) => {
     'kind': 'transfer',
@@ -819,10 +870,32 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
       ),
     Text('账户余额', style: Theme.of(context).textTheme.titleMedium),
     if (book._accounts.isEmpty) const Text('请先建立账户并确认期初金额。'),
-    for (final MapEntry(:key, :value) in book._accounts.entries)
+    if (book.ordinary &&
+        !book.readOnly &&
+        book.adjustments == null &&
+        _accounts.isNotEmpty)
+      const Text('对账需要保存原因。请先新建加密归档，再到「CSV 导入任务」核对备份并升级账簿。'),
+    for (final MapEntry(:key, :value) in book._accounts.entries) ...[
       Text(
         '${value.name} · ${_accountKinds[value.kind]} · ${_yuan(book.balances[key]!)}',
       ),
+      if (book.adjustments?[key] case final latest?) ...[
+        Text(
+          '上次对账 ${latest.businessDate} · 目标 ${_yuan(latest.target)} · 差额 ${latest.signedDelta}',
+        ),
+        if (latest.reason.isNotEmpty) Text('原因 · ${latest.reason}'),
+        if (book.balances[key] != latest.target)
+          const Text('余额与上次目标不同，已保留原差额。如有需要，请重新对账。'),
+      ],
+      if (!book.readOnly &&
+          !value.archived &&
+          book.adjustments != null &&
+          widget.previewAdjustment != null)
+        OutlinedButton(
+          onPressed: widget.busy ? null : () => _adjust(key),
+          child: Text('核对${value.name}余额'),
+        ),
+    ],
     Text('分类', style: Theme.of(context).textTheme.titleMedium),
     if (book._categories.isEmpty) const Text('还没有分类。'),
     for (final category in book._categories.values)
@@ -989,6 +1062,14 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
 
   @override
   Widget build(BuildContext context) {
+    if (_adjusting case final account?) {
+      return _AdjustmentForm(
+        panel: widget,
+        account: account,
+        credentialField: _credentialField,
+        leave: (saved) => _adjust(null, saved: saved),
+      );
+    }
     final form = _form;
     final history = _history;
     final children = _archiving

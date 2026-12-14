@@ -13,6 +13,8 @@ import 'package:radishledger_probe/src/internal_ledger.dart';
 import 'package:radishledger_probe/src/monthly_summary.dart';
 import 'package:radishledger_probe/src/restore_archive.dart' show archivePicker;
 
+part 'internal_ledger_adjustment.dart';
+
 const _password = 'synthetic-internal-ledger-password';
 
 class UnavailableSystem extends SystemProtection {
@@ -57,6 +59,7 @@ Future<void> _until(WidgetTester tester, bool Function() condition) async {
 }
 
 void main() {
+  _adjustmentTests();
   testWidgets('CSV 从活动账簿映射 A01 并只读展示错误和来源提示', (tester) async {
     final root = Directory.systemTemp.createTempSync('radish_csv_preview_');
     addTearDown(() => root.deleteSync(recursive: true));

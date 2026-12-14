@@ -340,3 +340,123 @@ fn check_refund_recovery(
         assert_eq!(ok(finish(save(command, None))).0["book"], book);
     }
 }
+
+#[test]
+fn local_adjustment_rechecks_a05_across_process_death_and_archive() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let run = "00000000000000000000000000000005";
+    let local = b"synthetic local adjustment";
+    let archive = b"synthetic archive adjustment";
+    let (_, recovery) = ok(call(root, run, json!({"kind":"newRecovery"}), &[]));
+    let create = Zeroizing::new([local.as_slice(), &recovery].concat());
+    let (created, _) = ok(call(root, run, json!({"kind":"create"}), &create));
+    ok(call(root, run, json!({"kind":"confirm"}), &recovery));
+    let identity = json!([created["vault"], created["device"]]);
+    let request = |action: Value, pause: Option<&str>, secret: &[u8]| {
+        spawn_request(
+            Path::new(env!("CARGO_BIN_EXE_m0-bootstrap-worker")),
+            json!({"abi":1,"directory":root,"run":run,"action":action,
+                "expected_identity":identity,"pause_at":pause,"include_ledger":true}),
+            secret,
+        )
+    };
+    let reopen = || {
+        ok(finish(request(
+            json!({"kind":"inspect","unlock":"password"}),
+            None,
+            local,
+        )))
+        .0
+    };
+    let save = |command: &Value, pause| {
+        request(
+            json!({"kind":"saveLocal","unlock":"password","command":command}),
+            pause,
+            local,
+        )
+    };
+    let id = |n: u32| format!("{n:032x}");
+    let ids = |n| json!({"operationId":id(n),"eventId":id(n+1),"revisionId":id(n+2)});
+    ok(finish(save(
+        &json!({"kind":"account","id":id(1),"accountKind":"cash","name":"现金",
+        "amountYuan":"100.00","businessDate":"2026-01-01","identity":ids(10)}),
+        None,
+    )));
+    ok(finish(save(
+        &json!({"kind":"category","id":id(2),"categoryKind":"expense","name":"餐饮"}),
+        None,
+    )));
+    let combined = Zeroizing::new([local.as_slice(), archive.as_slice()].concat());
+    let backup = |stage: &str| {
+        let path = root.join(stage);
+        std::fs::create_dir(&path).unwrap();
+        ok(finish(request(
+            json!({"kind":"prepareArchive","unlock":"password",
+            "stage":stage,"archive_bytes":archive.len()}),
+            None,
+            &combined,
+        )));
+        path.join("sealed")
+    };
+    let stage = "archive-before";
+    let sealed = backup(stage);
+    std::fs::copy(sealed, root.join(stage).join("source.rla")).unwrap();
+    ok(finish(request(
+        json!({"kind":"upgradeCsvStorage","unlock":"password",
+        "stage":stage,"archive_bytes":archive.len()}),
+        None,
+        &combined,
+    )));
+    let before = reopen();
+    let receipt = root.join(format!("m0c-{run}/save-attempt.json"));
+    let previous = std::fs::read(&receipt).unwrap();
+    let preview = json!({"kind":"previewAdjustment","unlock":"password","input":{
+        "sequence":before["book"]["sequence"],"accountId":id(1),
+        "targetYuan":"130","reason":"合成对账差额","businessDate":"2026-01-12"}});
+    let report = ok(finish(request(preview.clone(), None, local))).0;
+    assert_eq!(report["adjustment"]["deltaMinor"], "3000");
+    assert_eq!(std::fs::read(receipt).unwrap(), previous);
+    let command = json!({"kind":"adjustment","identity":ids(20),"preview":report["adjustment"]});
+    kill_at(
+        root,
+        run,
+        save(&command, Some("localSavePrepared")),
+        "localSavePrepared",
+    );
+    let pending = reopen();
+    assert_eq!(pending["lastSaveCommitted"], false);
+    assert_eq!(pending["book"], before["book"]);
+    kill_at(
+        root,
+        run,
+        save(&command, Some("localSaveCommitted")),
+        "localSaveCommitted",
+    );
+    let after = reopen();
+    assert_eq!(after["lastSaveCommitted"], true);
+    assert_eq!(after["book"]["balancesMinor"][id(1)], "13000");
+    assert_eq!(after["book"]["adjustments"][id(1)], report["adjustment"]);
+    assert_eq!(
+        finish(request(preview, None, local)).0["error"]["code"],
+        "stale_observation"
+    );
+    ok(finish(save(
+        &json!({"kind":"entry","identity":ids(30),"accountId":id(1),
+        "categoryId":id(2),"direction":"expense","amountYuan":"10.00","businessDate":"2026-01-11"}),
+        None,
+    )));
+    let replay = ok(finish(save(&command, None))).0;
+    assert_eq!(replay["book"]["balancesMinor"][id(1)], "12000");
+    assert_eq!(replay["book"]["sequence"], 3);
+    let bytes = std::fs::read(backup("archive-afteradjust")).unwrap();
+    let facts = super::csv_upgrade::archived_facts(&bytes, archive);
+    let intents = facts["intentHistory"].as_array().unwrap();
+    assert_eq!(intents.len(), 3);
+    let intent = intents.iter().find(|v| v["operationId"] == id(20)).unwrap();
+    assert_eq!(intent["expectedSequence"], 1);
+    assert_eq!(intent["observedBalanceMinor"], "10000");
+    assert_eq!(intent["targetBalanceMinor"], "13000");
+    assert_eq!(intent["event"]["amountMinor"], "3000");
+    assert_eq!(intent["event"]["note"], "合成对账差额");
+}

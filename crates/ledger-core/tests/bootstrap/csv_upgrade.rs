@@ -3,7 +3,7 @@ use radishledger_core::archive_container::{self, CANDIDATE_LIMITS};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::AtomicBool;
 
-fn archived_facts(input: &[u8], password: &[u8]) -> Value {
+pub(super) fn archived_facts(input: &[u8], password: &[u8]) -> Value {
     let _guard = ARCHIVE_KDF.lock().unwrap();
     let archive =
         archive_container::open(input, password, CANDIDATE_LIMITS, &AtomicBool::new(false))
@@ -111,6 +111,7 @@ fn csv_upgrade_preserves_original_book_receipt_and_outbox_across_process_death()
     let state = ok(finish(reopen())).0;
     let before = audit();
     assert_eq!(state["schemaVersion"], 1);
+    assert_eq!(state["canAdjust"], false);
     assert_eq!(state["book"]["balancesMinor"][id(1)], "8766");
     assert_eq!(state["book"]["recentEntries"][0]["id"], id(21));
     assert_eq!(state["lastSaveCommitted"], true);
@@ -156,6 +157,7 @@ fn csv_upgrade_preserves_original_book_receipt_and_outbox_across_process_death()
         let after = ok(finish(reopen())).0;
         assert_ne!(after["pid"], child.id());
         assert_eq!(after["schemaVersion"], version);
+        assert_eq!(after["canAdjust"], version == 2);
         if version == 1 {
             assert!(after["csvTargetId"].is_null());
         } else {
