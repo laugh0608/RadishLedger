@@ -15,6 +15,9 @@ pub use adjustment::{Adjustment, AdjustmentInput};
 #[path = "store_opening.rs"]
 mod opening;
 pub use opening::{OpeningInput, OpeningPreview};
+#[path = "store_reference.rs"]
+mod reference;
+pub use reference::{ReferenceChange, ReferenceTarget};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -56,6 +59,12 @@ pub enum Direction {
     deny_unknown_fields
 )]
 pub enum LedgerCommand {
+    ChangeReference {
+        target: ReferenceTarget,
+        sequence: i64,
+        original: Reference,
+        change: ReferenceChange,
+    },
     ReviseOpening {
         identity: WriteIdentity,
         preview: OpeningPreview,
@@ -136,16 +145,18 @@ pub enum TransferChange {
     },
 }
 
-pub(crate) enum SaveAttempt<'a> {
-    Operation(&'a str),
-    Category(&'a str),
+pub(crate) enum SaveAttempt {
+    Operation(String),
+    Category(String),
+    Reference([u8; 32]),
 }
 
-impl SaveAttempt<'_> {
+impl SaveAttempt {
     pub(crate) fn encode(&self) -> [u8; 32] {
         let (id, category) = match self {
             Self::Operation(id) => (id, false),
             Self::Category(id) => (id, true),
+            Self::Reference(receipt) => return *receipt,
         };
         // 调用方在事务中已经验证了固定长度的小写十六进制身份。
         let mut bytes = [0; 32];
@@ -276,15 +287,10 @@ fn references(connection: &Connection, sql: &str) -> Result<Vec<Reference>> {
 }
 
 fn read_references(connection: &Connection) -> Result<(Vec<Reference>, Vec<Reference>)> {
-    let accounts = references(
-        connection,
-        "SELECT id,kind,name,archived FROM accounts ORDER BY name,id LIMIT 257",
-    )?;
-    let categories = references(
-        connection,
-        "SELECT id,kind,name,archived FROM categories ORDER BY name,id LIMIT 257",
-    )?;
-    Ok((accounts, categories))
+    Ok((
+        ReferenceTarget::Account.list(connection)?,
+        ReferenceTarget::Category.list(connection)?,
+    ))
 }
 
 #[derive(Serialize)]
@@ -585,30 +591,6 @@ fn checked_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
-fn existing_reference(
-    connection: &Connection,
-    sql: &str,
-    id: &str,
-    kind: &str,
-    name: &str,
-) -> Result<bool> {
-    valid_id(id)?;
-    let prior: Option<(String, String, bool)> = connection
-        .query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .optional()
-        .map_err(db_error)?;
-    match prior {
-        None => Ok(false),
-        Some((prior_kind, prior_name, false)) if prior_kind == kind && prior_name == name => {
-            Ok(true)
-        }
-        Some(_) => Err(CoreError::new(
-            "operation_reused",
-            "引用身份已经用于其他意图",
-        )),
-    }
-}
-
 impl Store {
     pub(crate) fn csv_references(&self) -> Result<CsvReferences> {
         let tx = self.connection.unchecked_transaction().map_err(db_error)?;
@@ -673,6 +655,9 @@ impl Store {
     }
 
     pub(crate) fn local_save_committed(&self, mut receipt: [u8; 32]) -> Result<bool> {
+        if let Some(target) = ReferenceTarget::from_receipt(receipt[0]) {
+            return target.committed(&self.connection, &receipt);
+        }
         let category = receipt[0] & 0x80 != 0;
         receipt[0] &= 0x7f;
         let id = std::str::from_utf8(&receipt)
@@ -693,22 +678,31 @@ impl Store {
     pub(crate) fn save_local(
         &mut self,
         command: LedgerCommand,
-        before_commit: impl FnOnce(SaveAttempt<'_>) -> Result<()>,
+        before_commit: impl FnOnce(SaveAttempt) -> Result<()>,
     ) -> Result<BookView> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
-        let (is_category, receipt_id) = match command {
+        let attempt = match command {
+            LedgerCommand::ChangeReference {
+                target,
+                sequence,
+                original,
+                change,
+            } => {
+                let updated = target.change(&tx, sequence, original, change)?;
+                SaveAttempt::Reference(target.receipt(&updated))
+            }
             LedgerCommand::ReviseOpening { identity, preview } => {
                 let write = preview.into_write(&tx, identity)?;
                 apply_write(&tx, &write, &mut |_| Ok(()))?;
-                (false, write.operation_id)
+                SaveAttempt::Operation(write.operation_id)
             }
             LedgerCommand::Adjustment { identity, preview } => {
                 let write = preview.into_write(&tx, identity)?;
                 apply_write(&tx, &write, &mut |_| Ok(()))?;
-                (false, write.operation_id)
+                SaveAttempt::Operation(write.operation_id)
             }
             LedgerCommand::Account {
                 id,
@@ -729,13 +723,8 @@ impl Store {
                     amount_minor: parse_yuan(&amount_yuan, true)?.to_string(),
                     note: String::new(),
                 };
-                let existed = existing_reference(
-                    &tx,
-                    "SELECT kind,name,archived FROM accounts WHERE id=?1",
-                    &id,
-                    &account_kind,
-                    name,
-                )?;
+                let existed =
+                    ReferenceTarget::Account.already_created(&tx, &id, &account_kind, name)?;
                 if !existed {
                     insert_account(&tx, &id, &account_kind, name)?;
                 }
@@ -747,7 +736,7 @@ impl Store {
                         "已有账户须核对原期初操作",
                     ));
                 }
-                (false, write.operation_id)
+                SaveAttempt::Operation(write.operation_id)
             }
             LedgerCommand::Category {
                 id,
@@ -755,16 +744,10 @@ impl Store {
                 name,
             } => {
                 let name = checked_name(&name)?;
-                if !existing_reference(
-                    &tx,
-                    "SELECT kind,name,archived FROM categories WHERE id=?1",
-                    &id,
-                    &category_kind,
-                    name,
-                )? {
+                if !ReferenceTarget::Category.already_created(&tx, &id, &category_kind, name)? {
                     insert_category(&tx, &id, &category_kind, name)?;
                 }
-                (true, id)
+                SaveAttempt::Category(id)
             }
             LedgerCommand::Entry {
                 direction,
@@ -798,7 +781,7 @@ impl Store {
                 };
                 let write = identity.write(Some(event), None);
                 apply_write(&tx, &write, &mut |_| Ok(()))?;
-                (false, write.operation_id)
+                SaveAttempt::Operation(write.operation_id)
             }
             LedgerCommand::Transfer {
                 identity,
@@ -807,7 +790,7 @@ impl Store {
             } => {
                 let write = change.into_write(&tx, identity, sequence)?;
                 apply_write(&tx, &write, &mut |_| Ok(()))?;
-                (false, write.operation_id)
+                SaveAttempt::Operation(write.operation_id)
             }
             LedgerCommand::DeleteEntry {
                 identity,
@@ -816,7 +799,7 @@ impl Store {
                 entry_revision(&tx, &identity.event_id, &previous_revision_id, false)?;
                 let write = identity.write(None, Some(previous_revision_id));
                 apply_write(&tx, &write, &mut |_| Ok(()))?;
-                (false, write.operation_id)
+                SaveAttempt::Operation(write.operation_id)
             }
             LedgerCommand::RestoreEntry {
                 identity,
@@ -827,7 +810,7 @@ impl Store {
                 let mut write = identity.write(Some(event), Some(previous_revision_id));
                 write.expected_sequence = Some(sequence);
                 apply_write(&tx, &write, &mut |_| Ok(()))?;
-                (false, write.operation_id)
+                SaveAttempt::Operation(write.operation_id)
             }
             LedgerCommand::ReviseEntry {
                 identity,
@@ -841,16 +824,12 @@ impl Store {
                 event.business_date = business_date;
                 let write = identity.write(Some(event), Some(previous_revision_id));
                 apply_write(&tx, &write, &mut |_| Ok(()))?;
-                (false, write.operation_id)
+                SaveAttempt::Operation(write.operation_id)
             }
         };
         let book = read_book(&tx)?;
         super::snapshot_store::materialized::check_local_save(&tx)?;
-        before_commit(if is_category {
-            SaveAttempt::Category(&receipt_id)
-        } else {
-            SaveAttempt::Operation(&receipt_id)
-        })?;
+        before_commit(attempt)?;
         tx.commit().map_err(db_error)?;
         Ok(book)
     }
@@ -863,3 +842,7 @@ mod tests;
 #[cfg(test)]
 #[path = "store_opening_tests.rs"]
 mod opening_tests;
+
+#[cfg(test)]
+#[path = "store_reference_tests.rs"]
+mod reference_tests;

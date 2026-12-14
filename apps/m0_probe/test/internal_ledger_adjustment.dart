@@ -14,8 +14,8 @@ void _adjustmentTests() {
   Future<Map<String, dynamic>> save(Map<String, Object?> command) => _report(
     ledger.save(identity, LedgerUnlock.password, _bytes(_password), command),
   );
-  Future<void> tap(String label) async {
-    final target = find.text(label).last;
+  Future<void> tap(String label, {bool first = false}) async {
+    final target = first ? find.text(label).first : find.text(label).last;
     await tester.ensureVisible(target);
     await tester.tap(target);
     await tester.pump();
@@ -80,6 +80,140 @@ void _adjustmentTests() {
     await tester.pumpWidget(InternalLedgerApp(platform: platform));
     await open();
   }
+
+  testWidgets('A06 账户和分类归档、改名与重新启用保留历史，拒绝过期确认', (current) async {
+    await setup(current);
+    await tap('管理账户和分类');
+    await tap('归档', first: true);
+    await tester.runAsync(
+      () => save({
+        'kind': 'entry',
+        'direction': 'expense',
+        'accountId': id(1),
+        'categoryId': id(2),
+        'amountYuan': '10',
+        'businessDate': '2026-01-05',
+        'identity': ids(20),
+      }),
+    );
+    await submit('确认用本地口令', '确认归档', '账户或分类已变化。请重新解锁并核对名称和归档状态。');
+    await open();
+    expect(find.text('现金 · 现金 · ¥90.00'), findsOneWidget);
+    Future<void> report(String name) async {
+      await tap('查看月汇总');
+      await submit('查询用本地口令', '读取月汇总', '2026-01 月汇总');
+      expect(find.text('收入 ¥0.00'), findsOneWidget);
+      expect(find.text('净支出 ¥10.00'), findsOneWidget);
+      expect(find.text('$name · ¥10.00'), findsOneWidget);
+      await tap('返回账簿');
+    }
+
+    await report('餐饮');
+    await tap('管理账户和分类');
+    await tap('归档', first: true);
+    await fill('确认用本地口令', _password);
+    await tap('取消归档');
+    expect(find.text('现金 · 现金 · ¥90.00 · 使用中'), findsOneWidget);
+    await tap('归档', first: true);
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, '确认用本地口令'))
+          .controller!
+          .text,
+      isEmpty,
+    );
+    await submit(
+      '确认用本地口令',
+      '确认归档',
+      '口令或恢复材料不正确，也可能是封装损坏。原账簿已保留。',
+      password: 'incorrect',
+    );
+    await submit('确认用本地口令', '确认归档', '现金 · 现金 · ¥90.00 · 已归档');
+    await tap('归档');
+    await submit('确认用本地口令', '确认归档', '餐饮 · 支出 · 已归档');
+    await tap('改名', first: true);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '核对改名'))
+          .onPressed,
+      isNull,
+    );
+    await fill('新账户名称', '临时名称');
+    await tap('取消改名');
+    await tap('继续编辑');
+    expect(find.text('临时名称'), findsOneWidget);
+    await tap('取消改名');
+    await tap('丢弃输入');
+    await tap('改名', first: true);
+    await fill('新账户名称', '临时名称');
+    await tap('核对改名');
+    await tap('返回修改');
+    await fill('新账户名称', ' 合成现金账户 ');
+    await tap('核对改名');
+    expect(find.text('新名称 · 合成现金账户'), findsOneWidget);
+    await submit('确认用本地口令', '确认改名', '合成现金账户 · 现金 · ¥90.00 · 已归档');
+    await tap('改名');
+    await fill('新分类名称', '合成餐饮分类');
+    await tap('核对改名');
+    await submit('确认用本地口令', '确认改名', '合成餐饮分类 · 支出 · 已归档');
+    await tap('返回账簿');
+    expect(find.textContaining('合成现金账户 · 合成餐饮分类'), findsOneWidget);
+    expect(find.text('修改合成现金账户期初'), findsNothing);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '记一笔'))
+          .onPressed,
+      isNull,
+    );
+    await report('合成餐饮分类');
+    await tap('关闭账簿');
+    await open();
+    expect(find.text('最近核对的保存已提交。'), findsOneWidget);
+    expect(find.text('合成现金账户 · 现金 · ¥90.00 · 已归档'), findsOneWidget);
+    await tap('管理账户和分类');
+    await tap('重新启用', first: true);
+    await submit('确认用本地口令', '确认重新启用', '合成现金账户 · 现金 · ¥90.00 · 使用中');
+    await tap('返回账簿');
+    await tap('记一笔');
+    expect(find.textContaining('支出分类已全部归档。可返回「管理账户和分类」重新启用'), findsOneWidget);
+    await tap('取消录入');
+    await tap('丢弃输入');
+    await tap('管理账户和分类');
+    await tap('重新启用');
+    await submit('确认用本地口令', '确认重新启用', '合成餐饮分类 · 支出 · 使用中');
+    await tap('返回账簿');
+    expect(find.text('修改合成现金账户期初'), findsOneWidget);
+    await tap('记一笔');
+    expect(find.textContaining('支出分类已全部归档。可返回「管理账户和分类」重新启用'), findsNothing);
+    final dropdown = find.ancestor(
+      of: find.text('分类'),
+      matching: find.byType(DropdownButtonFormField<String>),
+    );
+    await tester.ensureVisible(dropdown);
+    await tester.tap(dropdown);
+    await tester.pumpAndSettle();
+    await tap('合成餐饮分类');
+    await tester.pumpAndSettle();
+    await fill('金额（CNY）', '5');
+    await tester.runAsync(
+      () => save({
+        'kind': 'changeReference',
+        'target': 'category',
+        'sequence': 8,
+        'original': {
+          'id': id(2),
+          'kind': 'expense',
+          'name': '合成餐饮分类',
+          'archived': false,
+        },
+        'change': {'action': 'archive'},
+      }),
+    );
+    await submit('保存用本地口令', '保存到本机', '账户或分类已变化。请重新解锁并核对名称和归档状态。');
+    await open();
+    expect(find.text('合成现金账户 · 现金 · ¥90.00'), findsOneWidget);
+    expect(find.text('合成餐饮分类 · 支出 · 已归档'), findsOneWidget);
+  });
 
   testWidgets('A10 期初修改须单独确认，取消和过期提交不写账', (current) async {
     await setup(current);

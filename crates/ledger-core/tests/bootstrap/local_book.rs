@@ -342,7 +342,7 @@ fn check_refund_recovery(
 }
 
 #[test]
-fn local_adjustment_and_opening_recheck_across_process_death_and_archive() {
+fn local_adjustment_opening_and_local_reference_survive_process_death_and_archive() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let run = "00000000000000000000000000000005";
@@ -505,4 +505,65 @@ fn local_adjustment_and_opening_recheck_across_process_death_and_archive() {
     assert_eq!(intent["targetBalanceMinor"], "13000");
     assert_eq!(intent["event"]["amountMinor"], "3000");
     assert_eq!(intent["event"]["note"], "合成对账差额");
+
+    // 引用变更没有新交易。每次都用同一份账簿，避免用“对象存在”误判成功。
+    let mut view = edited["book"].clone();
+    for (target, collection, change) in [
+        ("account", "accounts", json!({"action":"archive"})),
+        (
+            "category",
+            "categories",
+            json!({"action":"rename","name":"合成新分类"}),
+        ),
+        ("account", "accounts", json!({"action":"reactivate"})),
+    ] {
+        let command = json!({"kind":"changeReference","target":target,"sequence":view["sequence"],
+            "original":view[collection][0],"change":change});
+        kill_at(
+            root,
+            run,
+            save(&command, Some("localSavePrepared")),
+            "localSavePrepared",
+        );
+        let rolled_back = reopen();
+        assert_eq!(rolled_back["lastSaveCommitted"], false);
+        assert_eq!(rolled_back["book"], view);
+        kill_at(
+            root,
+            run,
+            save(&command, Some("localSaveCommitted")),
+            "localSaveCommitted",
+        );
+        let committed = reopen();
+        assert_eq!(committed["lastSaveCommitted"], true);
+        assert_eq!(
+            committed["book"]["sequence"],
+            view["sequence"].as_i64().unwrap() + 1
+        );
+        assert_eq!(committed["book"]["balancesMinor"], view["balancesMinor"]);
+        assert_eq!(committed["book"]["recentEntries"], view["recentEntries"]);
+        assert_eq!(committed["book"]["adjustments"], view["adjustments"]);
+        view = committed["book"].clone();
+        if target == "category" {
+            assert_eq!(view[collection][0]["name"], change["name"]);
+            let bytes = std::fs::read(backup("archive-references")).unwrap();
+            let archived = super::csv_upgrade::archived_facts(&bytes, archive);
+            assert_eq!(archived["accounts"][0]["archived"], true);
+            assert_eq!(archived["categories"][0]["name"], change["name"]);
+            for field in ["revisions", "selected", "intentHistory"] {
+                assert_eq!(archived[field], facts[field]);
+            }
+        } else {
+            assert_eq!(
+                view[collection][0]["archived"],
+                change["action"] == "archive"
+            );
+        }
+        let previous = std::fs::read(&receipt).unwrap();
+        assert_eq!(
+            finish(save(&command, None)).0["error"]["code"],
+            "stale_reference"
+        );
+        assert_eq!(std::fs::read(&receipt).unwrap(), previous);
+    }
 }

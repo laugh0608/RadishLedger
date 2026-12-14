@@ -392,6 +392,21 @@ fn local_refund_in_selected_a02_book_rejects_ordinary_mutations() {
     assert_eq!(book["recentEntries"][0]["id"], label("expense").as_str());
     assert!(book.get("deletedEntries").is_none());
     drop(before);
+    let change = serde_json::json!({"kind":"changeReference","target":"account",
+        "sequence":book["sequence"],"original":book["accounts"][0],"change":{"action":"archive"}});
+    let result = host.write(&selected, |store| {
+        store.save_local(serde_json::from_value(change).unwrap(), |_| {
+            panic!("unexpected reference mutation")
+        })
+    });
+    assert_eq!(code(result), "invalid_entry_kind");
+    assert_eq!(
+        host.read_store(&selected)
+            .unwrap()
+            .content_digest()
+            .unwrap(),
+        digest
+    );
     for kind in ["reviseEntry", "deleteEntry", "restoreEntry"] {
         let mut command = serde_json::json!({"kind":kind,
             "identity":{"operationId":id(910),"revisionId":id(911),"eventId":label("refund")},

@@ -209,6 +209,8 @@ Android 的 `lib/main.dart` 使用 `--dart-define=RADISH_INTERNAL_LEDGER=true` �
 
 [期初余额修改](../docs/development/mobile-core-prototype.md#825-普通账簿期初余额修改)用 `cargo test --locked --offline -p radishledger-core --jobs 4 local_opening` 验证 A10、同一事件历史、金额范围、过期与重复提交、歧义和冲突。上面的 `local_adjustment` 还覆盖已有对账后改期初的提交前后强杀、重放和归档回读。在 `apps/m0_probe` 运行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name 期初`，核对无变化、取消、过期、错口令、重开及固定差额。[模拟器验收动作](../docs/design/mobile-experience.md#133-修改期初余额)
 
+[账户和分类管理](../docs/development/mobile-core-prototype.md#826-普通账簿账户和分类管理)用 `cargo test --locked --offline -p radishledger-core --jobs 4 local_reference` 覆盖 A06、普通布局 1–3、同名对象、旧回执、旧确认及归档、改名和重新启用的进程中断。该命令包含已有的对账与期初跨进程用例，使用合成 SQLCipher 库、临时目录和独立加密归档。在 `apps/m0_probe` 执行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name A06`，验证取消、错口令、重新打开、历史解释与旧表单竞争。设备另按[验收动作](../docs/design/mobile-experience.md#134-账户和分类管理)执行。
+
 完整流水可用 `cargo test --locked -p radishledger-core --lib entry_pages_cover_ties_boundaries_and_reject_stale_reads` 复验同日排序、分页边界和并发变更。上述 Flutter 宿主入口覆盖从已打开的账簿浏览历史、取消翻页、错口令及重新解锁。[完整流水契约](../docs/development/mobile-core-prototype.md#84-普通收支的完整流水)
 
 月汇总可用 `cargo test --locked -p radishledger-core --lib local_month_summaries_match_the_shared_checkpoints` 对照 A01、A02、A06、A08，覆盖期初、转账、跨月退款、归档改名和跨月编辑。Flutter 的 `test/internal_ledger_test.dart` 经真实薄桥接验证选月、空月、拒绝与重新解锁，以及删除后的分类净额。[月汇总契约](../docs/development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计)

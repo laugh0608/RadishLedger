@@ -9,6 +9,7 @@ import 'monthly_summary.dart';
 
 part 'adjustment_form.dart';
 part 'opening_preview.dart';
+part 'reference_manager.dart';
 
 class LocalBook {
   LocalBook._(
@@ -268,6 +269,15 @@ class _BookEntry {
   }
 }
 
+List<Widget> _discardChoices({
+  required VoidCallback resume,
+  required VoidCallback discard,
+}) => [
+  const Text('丢弃未保存的输入？'),
+  TextButton(onPressed: resume, child: const Text('继续编辑')),
+  TextButton(onPressed: discard, child: const Text('丢弃输入')),
+];
+
 enum _MonthView { choose, report }
 
 enum _Form { account, category, entry, revise, delete, transfer, restore }
@@ -349,6 +359,14 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
   final _date = TextEditingController();
   final _month = TextEditingController();
   bool _archiving = false;
+  bool _managing = false;
+
+  void _manage(bool open) {
+    widget.credential.clear();
+    widget.clearMessage();
+    setState(() => _managing = open);
+  }
+
   ({String account, _Opening? opening})? _adjusting;
   void _adjust(String? account, {_Opening? opening, bool saved = false}) {
     widget.credential.clear();
@@ -741,7 +759,7 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
     final deleting = form == _Form.delete;
     final restoring = form == _Form.restore;
     final archived =
-        restoring &&
+        (restoring || form == _Form.revise) &&
         (widget.book._accounts[_original!.accountId]!.archived ||
             widget.book._categories[_original!.categoryId]!.archived);
     final action = deleting
@@ -769,7 +787,10 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
           const Text('修改后按新的到账日期和金额重算收款账户余额与分类净支出，原消费保持不变。'),
         if (deleting || restoring)
           Text(original.changeImpact(widget.book, restoring: restoring)),
-        if (archived) const Text('原账户或分类已归档，暂时无法恢复这笔流水。'),
+        if (archived)
+          Text(
+            restoring ? '原账户或分类已归档，暂时无法恢复这笔流水。' : '原账户或分类已归档，重新启用后才能编辑这笔流水。',
+          ),
       ],
       if (account || form == _Form.category)
         _text(_name, account ? '账户名称' : '分类名称', 64),
@@ -806,7 +827,15 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
           (value) => setState(() => _category = value),
           key: ValueKey(_direction),
         ),
-        if (noCategories) Text('请先新建${_directions[_categoryKind]}分类。'),
+        if (noCategories)
+          if (widget.book.ordinary &&
+              widget.book._categories.values.any(
+                (category) =>
+                    category.kind == _categoryKind && category.archived,
+              ))
+            Text('${_directions[_categoryKind]}分类已全部归档。可返回「管理账户和分类」重新启用，或新建分类。')
+          else
+            Text('请先新建${_directions[_categoryKind]}分类。'),
         if (refund) const Text('按实际到账日期冲减当月分类支出，不修改原消费。'),
       ],
       if (!deleting && !restoring && form != _Form.category) ...[
@@ -878,6 +907,12 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
                   : () => _open(_Form.transfer),
               child: const Text('转账'),
             ),
+          if (book.ordinary &&
+              (book._accounts.isNotEmpty || book._categories.isNotEmpty))
+            OutlinedButton(
+              onPressed: widget.busy ? null : () => _manage(true),
+              child: const Text('管理账户和分类'),
+            ),
         ],
       ),
     OutlinedButton(
@@ -906,7 +941,7 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
       const Text('对账需要保存原因。请先新建加密归档，再到「CSV 导入任务」核对备份并升级账簿。'),
     for (final MapEntry(:key, :value) in book._accounts.entries) ...[
       Text(
-        '${value.name} · ${_accountKinds[value.kind]} · ${_yuan(book.balances[key]!)}',
+        '${value.name} · ${_accountKinds[value.kind]} · ${_yuan(book.balances[key]!)}${value.archived ? " · 已归档" : ""}',
       ),
       if (book.adjustments?[key] case final latest?) ...[
         Text(
@@ -941,7 +976,9 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
     Text('分类', style: Theme.of(context).textTheme.titleMedium),
     if (book._categories.isEmpty) const Text('还没有分类。'),
     for (final category in book._categories.values)
-      Text('${category.name} · ${_directions[category.kind]}'),
+      Text(
+        '${category.name} · ${_directions[category.kind]}${category.archived ? " · 已归档" : ""}',
+      ),
     for (final deleted in [book.deletedEntries, book.deletedTransfers].nonNulls)
       TextButton(
         onPressed: widget.busy ? null : () => _showPage(deleted),
@@ -1104,6 +1141,14 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
 
   @override
   Widget build(BuildContext context) {
+    if (_managing) {
+      return _ReferenceManager(
+        panel: widget,
+        credentialField: _credentialField,
+        leave: () => _manage(false),
+        invalidateSummary: () => setState(() => _summary = null),
+      );
+    }
     if (_adjusting case final edit?) {
       return _BalanceForm(
         panel: widget,
@@ -1133,17 +1178,10 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
               ? _overview(widget.book)
               : _historyView(widget.book, history)
         : _confirmDiscard
-        ? [
-            const Text('丢弃未保存的输入？'),
-            TextButton(
-              onPressed: () => setState(() => _confirmDiscard = false),
-              child: const Text('继续编辑'),
-            ),
-            TextButton(
-              onPressed: () => setState(() => _form = null),
-              child: const Text('丢弃输入'),
-            ),
-          ]
+        ? _discardChoices(
+            resume: () => setState(() => _confirmDiscard = false),
+            discard: () => setState(() => _form = null),
+          )
         : _fields(form);
     return PopScope(
       canPop:
