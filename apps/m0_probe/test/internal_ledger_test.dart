@@ -658,7 +658,7 @@ void main() {
     },
   );
 
-  testWidgets('普通转账核对双方、拒绝旧余额、恢复整笔，退款只选支出分类', (tester) async {
+  testWidgets('普通转账核对双方、拒绝旧余额与整笔恢复，退款分类、编辑、删除和恢复', (tester) async {
     final root = Directory.systemTemp.createTempSync('radish_transfer_widget_');
     addTearDown(() => root.deleteSync(recursive: true));
     final platform = UnavailableSystem(root);
@@ -807,6 +807,52 @@ void main() {
     await open();
     expect(find.text('2026-02-02 · 退款 · ¥6.00\nA银行 · 购物'), findsOneWidget);
     expect(find.text('A银行 · 银行账户 · ¥71.00'), findsOneWidget);
+    await tap('查看完整流水');
+    await tap('编辑这笔退款');
+    expect(find.text('到账日期（YYYY-MM-DD）'), findsOneWidget);
+    expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+    await enter('金额（CNY）', '4.00');
+    await tap('取消录入');
+    await tap('丢弃输入');
+    expect(find.textContaining('2026-02-02 · 退款 · ¥6.00'), findsOneWidget);
+    await tap('编辑这笔退款');
+    await enter('金额（CNY）', '4.00');
+    await enter('到账日期（YYYY-MM-DD）', '2026-01-31');
+    await submit('保存用本地口令', '保存到本机', '已保存到本机');
+    expect(find.text('A银行 · 银行账户 · ¥69.00'), findsOneWidget);
+    expect(find.textContaining('2026-01-31 · 支出 · ¥5.00'), findsOneWidget);
+    await tap('删除这笔退款');
+    expect(
+      find.textContaining('「购物」净支出将增加¥4.00，A银行余额将减少¥4.00'),
+      findsOneWidget,
+    );
+    await tap('取消删除');
+    expect(find.textContaining('2026-01-31 · 退款 · ¥4.00'), findsOneWidget);
+    await tap('删除这笔退款');
+    await submit('删除用本地口令', '确认删除', '已删除这笔流水');
+    expect(find.text('A银行 · 银行账户 · ¥65.00'), findsOneWidget);
+    await tap('关闭账簿');
+    await open();
+    await tap('已删除的收支与退款');
+    await tap('恢复这笔退款');
+    expect(
+      find.textContaining('「购物」净支出将减少¥4.00，A银行余额将增加¥4.00'),
+      findsOneWidget,
+    );
+    await enter('恢复用本地口令', _password);
+    await tap('取消恢复');
+    await tap('恢复这笔退款');
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
+    await submit('恢复用本地口令', '确认恢复', '已恢复这笔流水');
+    await tap('关闭账簿');
+    await open();
+    expect(find.text('A银行 · 银行账户 · ¥69.00'), findsOneWidget);
+    expect(find.text('2026-01-31 · 退款 · ¥4.00\nA银行 · 购物'), findsOneWidget);
+    expect(find.text('2026-01-31 · 支出 · ¥5.00\nA银行 · 购物'), findsOneWidget);
+    expect(find.text('已删除的收支与退款'), findsNothing);
   });
 
   testWidgets(
@@ -938,13 +984,13 @@ void main() {
         'wrong synthetic password',
         '口令或恢复材料不正确，也可能是封装损坏。原账簿已保留。',
       );
-      await submit('确认删除', _password, '已删除这笔收支');
+      await submit('确认删除', _password, '已删除这笔流水');
       expect(find.text('还没有流水。'), findsOneWidget);
       expect(find.text('现金账户 · 现金 · ¥100.00'), findsOneWidget);
       await tap('关闭账簿');
       await submit('打开账簿', _password, '最近核对的保存已提交。');
       expect(find.text('还没有流水。'), findsOneWidget);
-      await tap('已删除的收支');
+      await tap('已删除的收支与退款');
       await tap('恢复这笔收入');
       expect(find.textContaining('2026-02 月汇总'), findsOneWidget);
       expect(find.textContaining('余额将增加¥60.00'), findsOneWidget);
@@ -970,15 +1016,15 @@ void main() {
       await submit('确认恢复', _password, '账户余额可能已变化。请重新解锁并核对流水。');
       await submit('打开账簿', _password, '最近核对的保存已提交。');
       expect(find.text('现金账户 · 现金 · ¥105.00'), findsOneWidget);
-      await tap('已删除的收支');
+      await tap('已删除的收支与退款');
       await tap('恢复这笔收入');
       await submit(
         '确认恢复',
         'wrong synthetic password',
         '口令或恢复材料不正确，也可能是封装损坏。原账簿已保留。',
       );
-      await submit('确认恢复', _password, '已恢复这笔收支');
-      expect(find.text('已删除的收支'), findsNothing);
+      await submit('确认恢复', _password, '已恢复这笔流水');
+      expect(find.text('已删除的收支与退款'), findsNothing);
       await tap('关闭账簿');
       await submit('打开账簿', _password, '最近核对的保存已提交。');
       expect(find.text('现金账户 · 现金 · ¥165.00'), findsOneWidget);
@@ -1329,7 +1375,7 @@ void main() {
       expect(find.text('这个月没有收支或退款。'), findsOneWidget);
       await tap('返回账簿');
       await tap('删除这笔支出');
-      await submit('确认删除', _password, '已删除这笔收支');
+      await submit('确认删除', _password, '已删除这笔流水');
       expect(find.text('合成现金 · 现金 · ¥100.00'), findsOneWidget);
       await tap('查看月汇总');
       final monthField = find.byWidgetPredicate(

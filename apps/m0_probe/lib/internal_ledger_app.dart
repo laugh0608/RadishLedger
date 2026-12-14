@@ -471,8 +471,8 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                     ),
                     canWrite: true,
                     savedMessage: switch (command) {
-                      {'kind': 'deleteEntry'} => '已删除这笔收支',
-                      {'kind': 'restoreEntry'} => '已恢复这笔收支',
+                      {'kind': 'deleteEntry'} => '已删除这笔流水',
+                      {'kind': 'restoreEntry'} => '已恢复这笔流水',
                       {'kind': 'transfer', 'change': {'action': 'delete'}} =>
                         '已删除整笔转账',
                       {'kind': 'transfer', 'change': {'action': 'restore'}} =>

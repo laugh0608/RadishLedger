@@ -333,7 +333,7 @@ fn read_entries(
             ));
         }
         EntryList::DeletedEntries => format!(
-            "json_extract(r.payload,'$.kind') IN ('income','expense') AND {}",
+            "json_extract(r.payload,'$.kind') IN ('income','expense','refund') AND {}",
             manual_deletion(version)?
         ),
     };
@@ -427,6 +427,7 @@ fn entry_revision(
     let allowed = match event.kind {
         EventKind::Transfer => transfer,
         EventKind::Income | EventKind::Expense => !transfer,
+        EventKind::Refund => !transfer && matches!(book_version(connection)?, 1..=3),
         _ => false,
     };
     if !allowed {

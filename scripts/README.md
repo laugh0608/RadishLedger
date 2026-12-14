@@ -203,7 +203,7 @@ Android 的 `lib/main.dart` 使用 `--dart-define=RADISH_INTERNAL_LEDGER=true` �
 
 [普通收支恢复](../docs/development/mobile-core-prototype.md#823-普通账簿已删除收支的显式恢复)沿用上述跨进程用例，增加恢复提交前后的强杀和重放。执行 `cargo test --locked --offline -p radishledger-core --lib --jobs 4 -- restore_entry local_ledger::tests` 核对删除来源、版本竞争、归档引用、分页和历史保全。Flutter 在 `apps/m0_probe` 执行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name 'delete confirmation binds'` 核对取消、余额过期、错口令及重开。
 
-普通账簿整笔转账用 `cargo test --locked --offline -p radishledger-core local_transfer --jobs 4` 复验 A04、提交前后强杀与原操作重放。另用 `--lib deleted_transfers_page` 核对删除修订分页，`--lib local_refund` 核对 A02。Flutter 在 `apps/m0_probe` 执行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name 普通转账`，验证余额过期、取消、恢复和退款分类。实际 Android release 另验。[转账](../docs/development/mobile-core-prototype.md#821-普通账簿整笔转账) · [退款](../docs/development/mobile-core-prototype.md#822-普通账簿跨月退款)
+普通账簿整笔转账用 `cargo test --locked --offline -p radishledger-core local_transfer --jobs 4` 复验 A04、提交前后强杀与原操作重放。另用 `--lib deleted_transfers_page` 核对删除修订分页，`--lib local_refund` 核对 A02 跨月修订、删除与恢复、原消费保全及 CSV 撤销隔离。上述 `local_book_reopens_receipts_transactions_and_balances_across_processes` 另在三个退款动作提交前后强杀并重放。Flutter 在 `apps/m0_probe` 执行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name 普通转账`，验证转账余额过期、取消和整笔恢复，以及退款分类、修改到账日和金额、删除与恢复。实际 Android release 另验。[转账](../docs/development/mobile-core-prototype.md#821-普通账簿整笔转账) · [退款](../docs/development/mobile-core-prototype.md#822-普通账簿跨月退款)
 
 完整流水可用 `cargo test --locked -p radishledger-core --lib entry_pages_cover_ties_boundaries_and_reject_stale_reads` 复验同日排序、分页边界和并发变更。上述 Flutter 宿主入口覆盖从已打开的账簿浏览历史、取消翻页、错口令及重新解锁。[完整流水契约](../docs/development/mobile-core-prototype.md#84-普通收支的完整流水)
 

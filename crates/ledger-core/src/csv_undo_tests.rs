@@ -785,10 +785,19 @@ fn mobile_undo_rejects_stale_confirmation_and_archive_limit_without_losing_recei
 
 #[test]
 fn restore_entry_excludes_undo_tombstones_but_keeps_manually_deleted_imports() {
+    check_manual_restore(ONE);
+}
+
+#[test]
+fn local_refund_manual_restore_excludes_batch_undo_and_preserves_note() {
+    check_manual_restore(&ONE.replace("支出", "退款"));
+}
+
+fn check_manual_restore(record: &str) {
     let (_dir, _key, mut store) = database_v3();
     let import = imported(
         &mut store,
-        &(HEADER.to_owned() + ONE + &ONE.replace("src-1", "src-2")),
+        &(HEADER.to_owned() + record + &record.replace("src-1", "src-2")),
         2,
     );
     let original = original_event(&store, &import, 2);

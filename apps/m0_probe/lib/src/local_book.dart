@@ -89,8 +89,9 @@ class LocalBook {
       throw const BootstrapFailure('invalid_response');
     }
     for (final row in page._entries) {
-      if ((page.list == EntryList.deletedEntries &&
-              !_directions.containsKey(row.kind)) ||
+      if ((!ordinary && row.kind == 'refund') ||
+          (page.list == EntryList.deletedEntries &&
+              !_entryKinds.containsKey(row.kind)) ||
           (page.list == EntryList.deletedTransfers && !row.transfer) ||
           !_accounts.containsKey(row.accountId) ||
           (row.transfer
@@ -151,7 +152,7 @@ class EntryPage {
   String get title => switch (list) {
     EntryList.active => '完整流水',
     EntryList.deletedTransfers => '已删除的转账',
-    EntryList.deletedEntries => '已删除的收支',
+    EntryList.deletedEntries => '已删除的收支与退款',
   };
   final List<_BookEntry> _entries;
 }
@@ -181,6 +182,22 @@ class _BookEntry {
   bool get transfer => kind == 'transfer';
   String get label => transfer ? '转账' : _entryKinds[kind]!;
   final String amountMinor;
+
+  String changeImpact(LocalBook book, {required bool restoring}) {
+    final account = book._accounts[accountId]!.name;
+    final month = businessDate.substring(0, 7);
+    final amount = _yuan(amountMinor);
+    final increase = kind == 'expense' ? !restoring : restoring;
+    final balance = '$account余额将${increase ? '增加' : '减少'}$amount。';
+    if (kind == 'refund') {
+      final category = book._categories[categoryId]!.name;
+      return '${restoring ? "恢复" : "删除"}后，$month 的「$category」净支出将'
+          '${restoring ? "减少" : "增加"}$amount，$balance原消费保持不变。';
+    }
+    return restoring
+        ? '恢复后将按原日期重新计入流水和 $month 月汇总，$balance'
+        : '这笔$label将从流水和当月汇总中移除，$balance';
+  }
 
   String describe(LocalBook book) {
     final account = book._accounts[accountId]!.name;
@@ -639,7 +656,7 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
       return _transferFields(form);
     }
     final entry = form == _Form.entry;
-    final refund = entry && _direction == 'refund';
+    final refund = entry ? _direction == 'refund' : _original?.kind == 'refund';
     final account = form == _Form.account;
     final deleting = form == _Form.delete;
     final restoring = form == _Form.restore;
@@ -659,28 +676,20 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
         _Form.account => '新建账户',
         _Form.category => '新建分类',
         _Form.entry => '记一笔',
-        _Form.revise => '编辑收支',
-        _Form.delete => '删除收支',
-        _Form.restore => '恢复收支',
+        _Form.revise => refund ? '编辑退款' : '编辑收支',
+        _Form.delete => refund ? '删除退款' : '删除收支',
+        _Form.restore => refund ? '恢复退款' : '恢复收支',
         _Form.transfer => throw StateError('转账使用独立表单'),
       }),
       if (_original case final original?) ...[
         Text(
           '${restoring ? "已删除记录" : "原记录"}\n${original.describe(widget.book)}',
         ),
-        if (restoring)
-          Text(
-            '恢复后将按原日期重新计入流水和${original.businessDate.substring(0, 7)} 月汇总，'
-            '${widget.book._accounts[original.accountId]!.name}余额将'
-            '${original.kind == 'expense' ? '减少' : '增加'}${_yuan(original.amountMinor)}。',
-          ),
-        if (archived) const Text('原账户或分类已归档，暂时无法恢复这笔收支。'),
-        if (deleting)
-          Text(
-            '这笔${_directions[original.kind]}将从流水和当月汇总中移除，'
-            '${widget.book._accounts[original.accountId]!.name}余额将'
-            '${original.kind == 'expense' ? '增加' : '减少'}${_yuan(original.amountMinor)}。',
-          ),
+        if (refund && form == _Form.revise)
+          const Text('修改后按新的到账日期和金额重算收款账户余额与分类净支出，原消费保持不变。'),
+        if (deleting || restoring)
+          Text(original.changeImpact(widget.book, restoring: restoring)),
+        if (archived) const Text('原账户或分类已归档，暂时无法恢复这笔流水。'),
       ],
       if (account || form == _Form.category)
         _text(_name, account ? '账户名称' : '分类名称', 64),
@@ -897,7 +906,7 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
       style: Theme.of(context).textTheme.titleMedium,
     ),
     if (page.list == EntryList.deletedEntries)
-      const Text('仅列出手动删除的收入和支出，不含 CSV 批次撤销的记录。'),
+      const Text('仅列出手动删除的收入、支出和退款，不含 CSV 批次撤销的记录。'),
     if (_requestedPage case final next?) ...[
       if (_needsCredential) _credentialField('翻页'),
       FilledButton(
@@ -953,7 +962,7 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
               ? null
               : () => _open(_Form.restore, original: entry),
         )
-      else if (!book.readOnly && entry.kind != 'refund')
+      else if (!book.readOnly)
         Wrap(
           children: [
             TextButton.icon(

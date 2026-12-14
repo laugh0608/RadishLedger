@@ -487,3 +487,142 @@ fn restore_entry_paginates_income_and_rejects_a_second_deletion_with_old_confirm
     assert_eq!(replayed.balances_minor[&id(1)], "0");
     assert_eq!(store.content_digest().unwrap(), digest);
 }
+
+#[test]
+fn local_refund_a02_revises_deletes_and_restores_only_the_refund() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("refund.db");
+    let key = DbKey::random().unwrap();
+    let mut store = Store::create(&path, &key).unwrap();
+    let aliases = crate::probe::populate_snapshot_fixture(&mut store, "A02", "refund").unwrap();
+    let id = |name| aliases.iter().find(|(_, v)| v.as_str() == name).unwrap().0;
+    let refund = id("refund");
+    let original = id("refund-v1");
+    let expense = id("expense");
+    let expense_revision = id("expense-v1");
+    let before = store.revision_event(original).unwrap().unwrap();
+    let expense_payload = store.revision_event(expense_revision).unwrap();
+    let bank = before.account_id.as_ref().unwrap();
+    let category = before.category_id.as_ref().unwrap();
+    let identity = || {
+        serde_json::json!({"operationId": crate::random_id().unwrap(),
+        "revisionId": crate::random_id().unwrap(),"eventId":refund})
+    };
+    let revise = serde_json::json!({"kind":"reviseEntry","identity":identity(),
+        "previousRevisionId":original,"amountYuan":"90.00","businessDate":"2026-01-31"});
+    let revised = revise["identity"]["revisionId"].as_str().unwrap();
+    let remove = serde_json::json!({"kind":"deleteEntry","identity":identity(),"previousRevisionId":revised});
+    let tombstone = remove["identity"]["revisionId"].as_str().unwrap();
+    let mut forged = revise.clone();
+    forged["categoryId"] = serde_json::json!(crate::random_id().unwrap());
+    assert!(serde_json::from_value::<LedgerCommand>(forged).is_err());
+    let save = |store: &mut Store, v: &serde_json::Value| {
+        store.save_local(serde_json::from_value(v.clone()).unwrap(), |_| Ok(()))
+    };
+    let reject = |store: &mut Store, v: &serde_json::Value, code: &str| {
+        let digest = store.content_digest().unwrap();
+        assert_eq!(save(store, v).err().unwrap().code, code);
+        assert_eq!(store.content_digest().unwrap(), digest);
+    };
+    for (field, bad, code) in [
+        ("amountYuan", "0", "non_positive"),
+        ("amountYuan", "90.001", "excess_precision"),
+        ("businessDate", "2026-02-29", "invalid_calendar_date"),
+    ] {
+        let mut invalid = revise.clone();
+        invalid[field] = bad.into();
+        reject(&mut store, &invalid, code);
+    }
+    let check = |s: &Store, selected: &str, deleted: bool| {
+        let snapshot = s.snapshot(&["2026-01".into(), "2026-02".into()]).unwrap();
+        assert_eq!(snapshot.selected_revision_ids[expense], *expense_revision);
+        assert_eq!(s.revision_event(expense_revision).unwrap(), expense_payload);
+        assert_eq!(snapshot.selected_revision_ids[refund], selected);
+        assert_eq!(snapshot.deleted_event_ids.contains(refund), deleted);
+        assert_eq!(snapshot.active_event_ids.len(), if deleted { 2 } else { 3 });
+        let projection = snapshot.projection;
+        assert_eq!(
+            projection.balances_minor[bank],
+            if deleted { "88000" } else { "97000" }
+        );
+        let jan = &projection.monthly_reports["2026-01"];
+        let feb = &projection.monthly_reports["2026-02"];
+        assert_eq!(jan.income_minor, "0");
+        assert_eq!(jan.gross_expense_minor, "12000");
+        assert_eq!(jan.refund_minor, if deleted { "0" } else { "9000" });
+        assert_eq!(
+            jan.net_expense_minor,
+            if deleted { "12000" } else { "3000" }
+        );
+        assert_eq!(
+            jan.expense_categories_minor[category],
+            jan.net_expense_minor
+        );
+        assert_eq!(jan.surplus_minor, if deleted { "-12000" } else { "-3000" });
+        assert_eq!(feb.gross_expense_minor, "0");
+        assert_eq!(feb.refund_minor, "0");
+        assert_eq!(feb.net_expense_minor, "0");
+        assert_eq!(feb.expense_categories_minor[category], "0");
+        let view = s.local_book().unwrap();
+        assert_eq!(view.page.recent_entries.len(), if deleted { 1 } else { 2 });
+        let rows = if deleted {
+            view.deleted_entries.unwrap()
+        } else {
+            assert!(view.deleted_entries.is_none());
+            view.page
+        };
+        let row = rows
+            .recent_entries
+            .iter()
+            .find(|r| &r.id == refund)
+            .unwrap();
+        assert_eq!(row.revision_id, selected);
+        assert_eq!(row.kind, EventKind::Refund);
+        assert_eq!(row.business_date, "2026-01-31");
+        assert_eq!(row.amount_minor, "9000");
+    };
+    save(&mut store, &revise).unwrap();
+    drop(store);
+    let mut store = Store::open(&path, &key).unwrap();
+    check(&store, revised, false);
+    let mut stale = revise.clone();
+    stale["identity"] = identity();
+    reject(&mut store, &stale, "stale_revision");
+    let mut changed = revise.clone();
+    changed["amountYuan"] = "99".into();
+    reject(&mut store, &changed, "operation_reused");
+    save(&mut store, &remove).unwrap();
+    drop(store);
+    let mut store = Store::open(&path, &key).unwrap();
+    check(&store, tombstone, true);
+    let restore = serde_json::json!({"kind":"restoreEntry","identity":identity(),
+        "previousRevisionId":tombstone,"sequence":store.sequence().unwrap()});
+    let restored = restore["identity"]["revisionId"].as_str().unwrap();
+    save(&mut store, &restore).unwrap();
+    drop(store);
+    let mut store = Store::open(&path, &key).unwrap();
+    check(&store, restored, false);
+    let mut expected = before.clone();
+    expected.business_date = "2026-01-31".into();
+    expected.amount_minor = "9000".into();
+    assert_eq!(
+        store.revision_event(original).unwrap(),
+        Some(before.clone())
+    );
+    assert_eq!(store.revision_event(tombstone).unwrap(), None);
+    assert_eq!(
+        store.revision_event(revised).unwrap(),
+        Some(expected.clone())
+    );
+    assert_eq!(store.revision_event(restored).unwrap(), Some(expected));
+    let digest = store.content_digest().unwrap();
+    for prior in [&revise, &remove, &restore] {
+        save(&mut store, prior).unwrap();
+    }
+    assert_eq!(store.content_digest().unwrap(), digest);
+    store
+        .receive_candidate(refund, &crate::random_id().unwrap(), original, &before)
+        .unwrap();
+    let conflict = serde_json::json!({"kind":"deleteEntry","identity":identity(),"previousRevisionId":restored});
+    reject(&mut store, &conflict, "stale_candidates");
+}

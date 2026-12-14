@@ -235,4 +235,108 @@ fn local_book_reopens_receipts_transactions_and_balances_across_processes() {
     );
     let (status, _) = ok(call(directory, run, json!({"kind":"status"}), &[]));
     assert_eq!(status["candidates"], json!([]));
+    check_refund_recovery(directory, run, save, reopen);
+    let (after, _) = ok(call(
+        directory,
+        run,
+        json!({"kind":"inspect","unlock":"password"}),
+        password,
+    ));
+    assert_eq!(after["audit"]["revisions"], 10);
+    assert_eq!(
+        after["audit"]["operations"],
+        json!([
+            id(10),
+            id(20),
+            id(30),
+            id(40),
+            id(50),
+            id(60),
+            id(70),
+            id(80),
+            id(90),
+            id(100)
+        ])
+    );
+    assert_eq!(
+        after["audit"]["snapshot"]["selectedRevisionIds"][id(72)],
+        id(101)
+    );
+    assert_eq!(
+        after["audit"]["snapshot"]["selectedRevisionIds"][id(31)],
+        id(61)
+    );
+}
+
+fn check_refund_recovery(
+    directory: &Path,
+    run: &str,
+    save: impl Fn(Value, Option<&'static str>) -> Child,
+    reopen: impl Fn() -> Value,
+) {
+    let id = |n: usize| format!("{n:032x}");
+    let identity = |n| json!({"operationId":id(n),"revisionId":id(n+1),"eventId":id(72)});
+    let original = reopen()["book"]["recentEntries"].clone();
+    let refund = json!({"kind":"entry","direction":"refund","amountYuan":"30","businessDate":"2026-02-03",
+        "accountId":id(1),"categoryId":id(3),"identity":identity(70)});
+    let mut book = ok(finish(save(refund, None))).0["book"].clone();
+    assert_eq!(book["balancesMinor"][id(1)], "300500");
+    for (n, kind, prior) in [
+        (80, "reviseEntry", 71),
+        (90, "deleteEntry", 81),
+        (100, "restoreEntry", 91),
+    ] {
+        let mut command =
+            json!({"kind":kind,"identity":identity(n),"previousRevisionId":id(prior)});
+        if kind == "reviseEntry" {
+            command["amountYuan"] = "15.00".into();
+            command["businessDate"] = "2026-01-31".into();
+        } else if kind == "restoreEntry" {
+            command["sequence"] = book["sequence"].clone();
+        }
+        kill_at(
+            directory,
+            run,
+            save(command.clone(), Some("localSavePrepared")),
+            "localSavePrepared",
+        );
+        let pending = reopen();
+        assert_eq!(pending["lastSaveCommitted"], false);
+        assert_eq!(pending["book"], book);
+        kill_at(
+            directory,
+            run,
+            save(command.clone(), Some("localSaveCommitted")),
+            "localSaveCommitted",
+        );
+        let committed = reopen();
+        assert_eq!(committed["lastSaveCommitted"], true);
+        book = committed["book"].clone();
+        let deleted = kind == "deleteEntry";
+        assert_eq!(
+            book["balancesMinor"][id(1)],
+            if deleted { "297500" } else { "299000" }
+        );
+        assert_eq!(book.get("deletedEntries").is_some(), deleted);
+        let page = if deleted {
+            &book["deletedEntries"]
+        } else {
+            &book
+        };
+        let rows = page["recentEntries"].as_array().unwrap();
+        assert_eq!(rows.len(), if deleted { 1 } else { 3 });
+        let row = rows.iter().find(|row| row["id"] == id(72)).unwrap();
+        assert_eq!(row["kind"], "refund");
+        assert_eq!(row["revisionId"], id(n + 1));
+        assert_eq!(row["amountMinor"], "1500");
+        assert_eq!(row["businessDate"], "2026-01-31");
+        let other: Vec<_> = book["recentEntries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["id"] != id(72))
+            .collect();
+        assert_eq!(json!(other), original);
+        assert_eq!(ok(finish(save(command, None))).0["book"], book);
+    }
 }
