@@ -52,6 +52,7 @@ R01–R12 的原定义保持唯一来源；本表是归属映射，不改变 MVP
 | E-CONTAINER 与 E-RESTORE | 数据交换、归档与迁移，隐私与本地可靠性协同 | [容器和保存约束](data-portability.md#32-认证容器与资源约束) · [候选库准备与活动切换](data-portability.md#41-恢复任务与活动切换) · [Android 再次归档及空目标恢复](validation/portability-cases.md#515-android-已选账簿写入与再次归档) |
 | Android 整笔转账与独立退款的录入、修订和恢复 | 移动端体验与核心接入，账务核心与本地可靠性协同 | [整笔转账](development/mobile-core-prototype.md#821-普通账簿整笔转账) · [跨月退款](development/mobile-core-prototype.md#822-普通账簿跨月退款) · [验收动作](design/mobile-experience.md#131-普通账簿手动转账与退款) · [A04 与 A02 独立预期](validation/accounting-cases.md#2-案例索引) |
 | 普通账簿固定差额对账 | 账务核心与本地可靠性，移动端体验与核心接入协同 | [观察与提交](development/mobile-core-prototype.md#824-普通账簿固定差额对账) · [A05 验收](design/mobile-experience.md#132-固定差额对账) · [领域模型](domain-model.md#5-账户分类与对账) |
+| 普通账簿期初余额修改 | 账务核心与本地可靠性，移动端体验与核心接入协同 | [原事件修订与重放](development/mobile-core-prototype.md#825-普通账簿期初余额修改) · [A10 验收](design/mobile-experience.md#133-修改期初余额) · [领域模型](domain-model.md#5-账户分类与对账) |
 | Android 内部账簿与普通收支 | 移动端体验与核心接入，账务与隐私主线协同 | [创建与重开](development/mobile-core-prototype.md#8-android-内部账簿的创建与重开) · [首笔收支、编辑与删除](development/mobile-core-prototype.md#81-内部账簿首笔收支) · [恢复手动删除的收支](development/mobile-core-prototype.md#823-普通账簿已删除收支的显式恢复) · [流水分页](development/mobile-core-prototype.md#84-普通收支的完整流水) · [业务月份汇总](development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计) |
 | 分期真机 release | 隐私、密钥与恢复保护牵头；移动主线协同 | current 条件线、B/C 矩阵与设备操作单；Android M1 / iOS M2 前分别关闭真实认证、保护、重启和资源缺口 |
 | 内部准入与逐平台出口 | 移动端体验与核心接入牵头整合，六条主线协同 | [路线图](mvp-roadmap.md#内部开发准入与正式出口)及 current：先核对内部准入与单一桥接，再交付本地流程；正式冻结按对应平台证据，不从规划调整宣布退出 |

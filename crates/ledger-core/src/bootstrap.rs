@@ -120,6 +120,10 @@ pub enum Action {
         unlock: Unlock,
         input: crate::store::local_ledger::AdjustmentInput,
     },
+    PreviewOpening {
+        unlock: Unlock,
+        input: crate::store::local_ledger::OpeningInput,
+    },
     ReadMonth {
         unlock: Unlock,
         month: String,
@@ -881,6 +885,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         | Action::SaveLocal { unlock, .. }
         | Action::ReadEntries { unlock, .. }
         | Action::PreviewAdjustment { unlock, .. }
+        | Action::PreviewOpening { unlock, .. }
         | Action::ReadMonth { unlock, .. }
         | Action::CsvImport { unlock, .. }
         | Action::PreviewCsvUndo { unlock, .. }
@@ -1071,6 +1076,16 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
             let preview = store.preview_adjustment(input)?;
             return Ok(Reply::public(json!({
                 "vault":b.vault,"device":b.device,"ready":true,"adjustment":preview
+            })));
+        }
+        Action::PreviewOpening { input, .. } => {
+            let store = b.open_local_query(&files, &root)?;
+            if store.fixture_digest()?.is_some() {
+                return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
+            }
+            let preview = store.preview_opening(input)?;
+            return Ok(Reply::public(json!({
+                "vault":b.vault,"device":b.device,"ready":true,"opening":preview
             })));
         }
         Action::ReadMonth {

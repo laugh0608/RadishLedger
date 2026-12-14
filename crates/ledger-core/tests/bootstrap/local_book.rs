@@ -342,7 +342,7 @@ fn check_refund_recovery(
 }
 
 #[test]
-fn local_adjustment_rechecks_a05_across_process_death_and_archive() {
+fn local_adjustment_and_opening_recheck_across_process_death_and_archive() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let run = "00000000000000000000000000000005";
@@ -416,7 +416,7 @@ fn local_adjustment_rechecks_a05_across_process_death_and_archive() {
         "targetYuan":"130","reason":"合成对账差额","businessDate":"2026-01-12"}});
     let report = ok(finish(request(preview.clone(), None, local))).0;
     assert_eq!(report["adjustment"]["deltaMinor"], "3000");
-    assert_eq!(std::fs::read(receipt).unwrap(), previous);
+    assert_eq!(std::fs::read(&receipt).unwrap(), previous);
     let command = json!({"kind":"adjustment","identity":ids(20),"preview":report["adjustment"]});
     kill_at(
         root,
@@ -449,10 +449,56 @@ fn local_adjustment_rechecks_a05_across_process_death_and_archive() {
     let replay = ok(finish(save(&command, None))).0;
     assert_eq!(replay["book"]["balancesMinor"][id(1)], "12000");
     assert_eq!(replay["book"]["sequence"], 3);
+
+    // 已保存的对账为固定差额。期初从 100 改成 120 后仍加 30、扣 10。
+    let original_receipt = std::fs::read(&receipt).unwrap();
+    let opening = ok(finish(request(
+        json!({"kind":"previewOpening","unlock":"password","input":{
+        "sequence":3,"accountId":id(1),"amountYuan":"120"}}),
+        None,
+        local,
+    )))
+    .0;
+    assert_eq!(opening["opening"]["resultingBalanceMinor"], "14000");
+    assert_eq!(std::fs::read(&receipt).unwrap(), original_receipt);
+    let revise = json!({"kind":"reviseOpening","identity":{"eventId":id(11),
+        "operationId":id(40),"revisionId":id(42)},"preview":opening["opening"]});
+    kill_at(
+        root,
+        run,
+        save(&revise, Some("localSavePrepared")),
+        "localSavePrepared",
+    );
+    let pending = reopen();
+    assert_eq!(pending["lastSaveCommitted"], false);
+    assert_eq!(pending["book"], replay["book"]);
+    kill_at(
+        root,
+        run,
+        save(&revise, Some("localSaveCommitted")),
+        "localSaveCommitted",
+    );
+    let edited = reopen();
+    assert_eq!(edited["lastSaveCommitted"], true);
+    assert_eq!(edited["book"]["sequence"], 4);
+    assert_eq!(edited["book"]["balancesMinor"][id(1)], "14000");
+    assert_eq!(edited["book"]["adjustments"], after["book"]["adjustments"]);
+    assert_eq!(
+        edited["book"]["recentEntries"],
+        replay["book"]["recentEntries"]
+    );
+    assert_eq!(ok(finish(save(&revise, None))).0["book"], edited["book"]);
     let bytes = std::fs::read(backup("archive-afteradjust")).unwrap();
     let facts = super::csv_upgrade::archived_facts(&bytes, archive);
     let intents = facts["intentHistory"].as_array().unwrap();
-    assert_eq!(intents.len(), 3);
+    assert_eq!(intents.len(), 4);
+    let edit = intents.iter().find(|v| v["operationId"] == id(40)).unwrap();
+    assert_eq!(edit["eventId"], id(11));
+    assert_eq!(edit["previousRevisionId"], id(12));
+    assert_eq!(edit["revisionId"], id(42));
+    assert_eq!(edit["expectedSequence"], 3);
+    assert_eq!(edit["observedBalanceMinor"], "12000");
+    assert_eq!(edit["event"]["amountMinor"], "12000");
     let intent = intents.iter().find(|v| v["operationId"] == id(20)).unwrap();
     assert_eq!(intent["expectedSequence"], 1);
     assert_eq!(intent["observedBalanceMinor"], "10000");

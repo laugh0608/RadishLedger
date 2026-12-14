@@ -710,6 +710,15 @@ fn read_sequence(connection: &Connection) -> Result<i64> {
 }
 
 fn read_snapshot(connection: &Connection, months: &[String]) -> Result<Snapshot> {
+    read_snapshot_with(connection, months, |_, _, _| {})
+}
+
+// 从投影使用的同一批所选事实提取显示信息，避免按账户再次扫描账簿。
+fn read_snapshot_with(
+    connection: &Connection,
+    months: &[String],
+    mut visit: impl FnMut(&str, &str, &Event),
+) -> Result<Snapshot> {
     let ids = |sql: &str| -> Result<Vec<String>> {
         connection
             .prepare(sql)
@@ -737,16 +746,16 @@ fn read_snapshot(connection: &Connection, months: &[String]) -> Result<Snapshot>
         .map_err(db_error)?;
     for row in rows {
         let (event, revision, payload) = row.map_err(db_error)?;
-        selected.insert(event.clone(), revision);
         if let Some(payload) = payload {
-            events.push(
-                serde_json::from_str::<Event>(&payload)
-                    .map_err(|_| CoreError::new("corrupt_fact", "账务事实无法解释"))?,
-            );
-            active.insert(event);
+            let fact = serde_json::from_str::<Event>(&payload)
+                .map_err(|_| CoreError::new("corrupt_fact", "账务事实无法解释"))?;
+            visit(&event, &revision, &fact);
+            events.push(fact);
+            active.insert(event.clone());
         } else {
-            deleted.insert(event);
+            deleted.insert(event.clone());
         }
+        selected.insert(event, revision);
     }
     Ok(Snapshot {
         projection: project(&accounts, &categories, &events, months)?,

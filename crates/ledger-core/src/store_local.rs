@@ -12,6 +12,9 @@ use std::collections::BTreeMap;
 #[path = "store_adjustment.rs"]
 pub(super) mod adjustment;
 pub use adjustment::{Adjustment, AdjustmentInput};
+#[path = "store_opening.rs"]
+mod opening;
+pub use opening::{OpeningInput, OpeningPreview};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -53,6 +56,10 @@ pub enum Direction {
     deny_unknown_fields
 )]
 pub enum LedgerCommand {
+    ReviseOpening {
+        identity: WriteIdentity,
+        preview: OpeningPreview,
+    },
     Adjustment {
         identity: WriteIdentity,
         preview: Adjustment,
@@ -158,6 +165,8 @@ pub(crate) struct BookView {
     pub(crate) can_adjust: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     adjustments: Option<BTreeMap<String, Adjustment>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    openings: BTreeMap<String, opening::Opening>,
     accounts: Vec<Reference>,
     categories: Vec<Reference>,
     balances_minor: BTreeMap<String, String>,
@@ -287,9 +296,17 @@ pub(crate) struct CsvReferences {
 
 fn read_book(connection: &Connection) -> Result<BookView> {
     let (accounts, categories) = read_references(connection)?;
-    let balances_minor = read_snapshot(connection, &[])?.projection.balances_minor;
     let version = book_version(connection)?;
     let ordinary = matches!(version, 1..=3);
+    let (balances_minor, openings) = if ordinary {
+        let (snapshot, openings) = opening::snapshot(connection)?;
+        (snapshot.projection.balances_minor, openings)
+    } else {
+        (
+            read_snapshot(connection, &[])?.projection.balances_minor,
+            BTreeMap::new(),
+        )
+    };
     let page = read_entries(connection, 0, None, version, EntryList::Active)?;
     let first_deleted = |list| -> Result<Option<EntryPage>> {
         if !ordinary {
@@ -309,6 +326,7 @@ fn read_book(connection: &Connection) -> Result<BookView> {
         accounts,
         categories,
         balances_minor,
+        openings,
         page,
         deleted_transfers,
         deleted_entries,
@@ -420,12 +438,7 @@ fn read_entries(
 }
 
 // 使用表单所见的不可变修订。apply_write 在同一事务内核对重放、当前所选版本和候选。
-fn entry_revision(
-    connection: &Connection,
-    event_id: &str,
-    revision_id: &str,
-    transfer: bool,
-) -> Result<Event> {
+fn revision_event(connection: &Connection, event_id: &str, revision_id: &str) -> Result<Event> {
     valid_id(event_id)?;
     valid_id(revision_id)?;
     let payload: Option<String> = connection
@@ -440,6 +453,17 @@ fn entry_revision(
         payload.ok_or_else(|| CoreError::new("stale_revision", "原流水修订不存在，请重新核对"))?;
     let event: Event = serde_json::from_str(&payload)
         .map_err(|_| CoreError::new("corrupt_fact", "账务事实无法解释"))?;
+    event.validate()?;
+    Ok(event)
+}
+
+fn entry_revision(
+    connection: &Connection,
+    event_id: &str,
+    revision_id: &str,
+    transfer: bool,
+) -> Result<Event> {
+    let event = revision_event(connection, event_id, revision_id)?;
     let allowed = match event.kind {
         EventKind::Transfer => transfer,
         EventKind::Income | EventKind::Expense => !transfer,
@@ -452,7 +476,6 @@ fn entry_revision(
             "原流水类型与操作不一致",
         ));
     }
-    event.validate()?;
     Ok(event)
 }
 
@@ -542,6 +565,16 @@ impl TransferChange {
         write.expected_sequence = Some(sequence);
         Ok(write)
     }
+}
+
+fn operation_recorded(connection: &Connection, id: &str) -> Result<bool> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM outbox WHERE operation_id=?1)",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(db_error)
 }
 
 fn checked_name(name: &str) -> Result<&str> {
@@ -645,13 +678,15 @@ impl Store {
         let id = std::str::from_utf8(&receipt)
             .map_err(|_| CoreError::new("invalid_save_receipt", "无法核对上次保存"))?;
         valid_id(id)?;
-        let sql = if category {
-            "SELECT EXISTS(SELECT 1 FROM categories WHERE id=?1)"
-        } else {
-            "SELECT EXISTS(SELECT 1 FROM outbox WHERE operation_id=?1)"
-        };
+        if !category {
+            return operation_recorded(&self.connection, id);
+        }
         self.connection
-            .query_row(sql, [id], |row| row.get(0))
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM categories WHERE id=?1)",
+                [id],
+                |row| row.get(0),
+            )
             .map_err(db_error)
     }
 
@@ -665,6 +700,11 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         let (is_category, receipt_id) = match command {
+            LedgerCommand::ReviseOpening { identity, preview } => {
+                let write = preview.into_write(&tx, identity)?;
+                apply_write(&tx, &write, &mut |_| Ok(()))?;
+                (false, write.operation_id)
+            }
             LedgerCommand::Adjustment { identity, preview } => {
                 let write = preview.into_write(&tx, identity)?;
                 apply_write(&tx, &write, &mut |_| Ok(()))?;
@@ -819,3 +859,7 @@ impl Store {
 #[cfg(test)]
 #[path = "store_local_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "store_opening_tests.rs"]
+mod opening_tests;

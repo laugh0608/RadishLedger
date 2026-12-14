@@ -232,21 +232,6 @@ pub fn project(
                 .ok_or_else(|| CoreError::new("projection_overflow", "派生金额超出范围"))?;
         }
     }
-    let sum = |values: Vec<i128>| -> Result<i128> {
-        values.into_iter().try_fold(0_i128, |total, value| {
-            total
-                .checked_add(value)
-                .ok_or_else(|| CoreError::new("projection_overflow", "派生金额超出范围"))
-        })
-    };
-    let net = sum(balances.values().copied().collect())?;
-    let assets = sum(balances.values().copied().filter(|v| *v > 0).collect())?;
-    let liabilities = sum(balances
-        .values()
-        .copied()
-        .filter(|v| *v < 0)
-        .map(|v| -v)
-        .collect())?;
     let mut reports = BTreeMap::new();
     for month in months {
         if month.len() != 7 || validate_date(&format!("{month}-01")).is_err() {
@@ -296,6 +281,28 @@ pub fn project(
             },
         );
     }
+    project_balances(balances, reports)
+}
+
+pub(crate) fn project_balances(
+    balances: BTreeMap<String, i128>,
+    reports: BTreeMap<String, MonthlyReport>,
+) -> Result<Projection> {
+    let sum = |values: Vec<i128>| -> Result<i128> {
+        values.into_iter().try_fold(0_i128, |total, value| {
+            total
+                .checked_add(value)
+                .ok_or_else(|| CoreError::new("projection_overflow", "派生金额超出范围"))
+        })
+    };
+    let net = sum(balances.values().copied().collect())?;
+    let assets = sum(balances.values().copied().filter(|v| *v > 0).collect())?;
+    let liabilities = sum(balances
+        .values()
+        .copied()
+        .filter(|v| *v < 0)
+        .map(|v| -v)
+        .collect())?;
     Ok(Projection {
         balances_minor: balances
             .into_iter()

@@ -8,6 +8,7 @@ import 'internal_ledger.dart';
 import 'monthly_summary.dart';
 
 part 'adjustment_form.dart';
+part 'opening_preview.dart';
 
 class LocalBook {
   LocalBook._(
@@ -21,6 +22,7 @@ class LocalBook {
     this.readOnly,
     this.ordinary,
     this.adjustments,
+    this._openings,
   );
 
   factory LocalBook.fromReport(Map<String, dynamic> report) {
@@ -55,7 +57,13 @@ class LocalBook {
         book['adjustments'],
         report['canAdjust'] == true,
       ),
+      _readOpenings(book['openings']),
     );
+    if (result._openings.keys.any(
+      (id) => !result.ordinary || !result._accounts.containsKey(id),
+    )) {
+      throw const BootstrapFailure('invalid_response');
+    }
     result._validate(result.firstPage);
     if (result.adjustments case final records?) {
       if (!result.ordinary ||
@@ -126,6 +134,23 @@ class LocalBook {
   final bool readOnly;
   final bool ordinary;
   final Map<String, AdjustmentPreview>? adjustments;
+  final Map<String, _Opening> _openings;
+
+  OpeningPreview checkOpening(
+    Map<String, dynamic> report,
+    Map<String, Object?> input,
+  ) {
+    final preview = OpeningPreview.read(report['opening']);
+    if (!ordinary ||
+        readOnly ||
+        preview.accountId != input['accountId'] ||
+        preview.sequence != firstPage.sequence ||
+        preview.observed != balances[preview.accountId] ||
+        preview._original != _openings[preview.accountId]) {
+      throw const BootstrapFailure('invalid_response');
+    }
+    return preview;
+  }
 
   AdjustmentPreview checkAdjustment(
     Map<String, dynamic> report,
@@ -290,6 +315,7 @@ class LocalBookPanel extends StatefulWidget {
     required this.readPage,
     this.readDeleted,
     this.previewAdjustment,
+    this.previewOpening,
     required this.readMonth,
     required this.export,
     required this.openCsvPreview,
@@ -310,6 +336,7 @@ class LocalBookPanel extends StatefulWidget {
   final Future<MonthlySummary?> Function(String) readMonth;
   final Future<AdjustmentPreview?> Function(Map<String, Object?>)?
   previewAdjustment;
+  final Future<OpeningPreview?> Function(Map<String, Object?>)? previewOpening;
   final Future<bool> Function(Map<String, Object?>) save;
 
   @override
@@ -322,12 +349,14 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
   final _date = TextEditingController();
   final _month = TextEditingController();
   bool _archiving = false;
-  String? _adjusting;
-  void _adjust(String? account, {bool saved = false}) {
+  ({String account, _Opening? opening})? _adjusting;
+  void _adjust(String? account, {_Opening? opening, bool saved = false}) {
     widget.credential.clear();
     if (!saved) widget.clearMessage();
     setState(() {
-      _adjusting = account;
+      _adjusting = account == null
+          ? null
+          : (account: account, opening: opening);
       if (saved) _summary = null;
     });
   }
@@ -895,6 +924,19 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
           onPressed: widget.busy ? null : () => _adjust(key),
           child: Text('核对${value.name}余额'),
         ),
+      if (book.ordinary &&
+          !book.readOnly &&
+          !value.archived &&
+          widget.previewOpening != null)
+        if (book._openings[key] case final opening?)
+          TextButton(
+            onPressed: widget.busy
+                ? null
+                : () => _adjust(key, opening: opening),
+            child: Text('修改${value.name}期初'),
+          )
+        else
+          const Text('无法确定唯一有效的期初记录，暂时无法修改。'),
     ],
     Text('分类', style: Theme.of(context).textTheme.titleMedium),
     if (book._categories.isEmpty) const Text('还没有分类。'),
@@ -1062,10 +1104,11 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
 
   @override
   Widget build(BuildContext context) {
-    if (_adjusting case final account?) {
-      return _AdjustmentForm(
+    if (_adjusting case final edit?) {
+      return _BalanceForm(
         panel: widget,
-        account: account,
+        account: edit.account,
+        opening: edit.opening,
         credentialField: _credentialField,
         leave: (saved) => _adjust(null, saved: saved),
       );

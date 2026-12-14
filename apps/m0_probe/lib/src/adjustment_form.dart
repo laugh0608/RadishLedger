@@ -1,12 +1,38 @@
 part of 'local_book.dart';
 
+String _minorString(Object? amount) {
+  if (amount is! String || int.tryParse(amount)?.toString() != amount) {
+    throw const BootstrapFailure('invalid_response');
+  }
+  return amount;
+}
+
+Map<String, dynamic> _previewData(Object? data, int size) {
+  if (data is! Map<String, dynamic> ||
+      data.length != size ||
+      data['sequence'] is! int ||
+      (data['sequence'] as int) < 0 ||
+      data['accountId'] is! String) {
+    throw const BootstrapFailure('invalid_response');
+  }
+  _minorString(data['observedBalanceMinor']);
+  return Map.unmodifiable(data);
+}
+
 /// 只展示和回传 Rust 核算的整数分。确认页不再接受金额、日期或原因输入。
-class AdjustmentPreview {
-  AdjustmentPreview._(this._data);
+sealed class _BalancePreview {
+  _BalancePreview(this._data);
   final Map<String, dynamic> _data;
   String get accountId => _data['accountId'] as String;
   int get sequence => _data['sequence'] as int;
   String get observed => _data['observedBalanceMinor'] as String;
+  bool get unchanged;
+}
+
+final class AdjustmentPreview extends _BalancePreview {
+  AdjustmentPreview._(super.data);
+  @override
+  bool get unchanged => delta == '0';
   String get target => _data['targetBalanceMinor'] as String;
   String get delta => _data['deltaMinor'] as String;
   String get reason => _data['reason'] as String;
@@ -15,27 +41,13 @@ class AdjustmentPreview {
       delta == '0' || delta.startsWith('-') ? _yuan(delta) : '+${_yuan(delta)}';
 
   factory AdjustmentPreview.read(Object? data) {
-    const invalid = BootstrapFailure('invalid_response');
-    if (data is! Map<String, dynamic> ||
-        data.length != 7 ||
-        data['sequence'] is! int ||
-        (data['sequence'] as int) < 0 ||
-        data['accountId'] is! String ||
-        data['businessDate'] is! String ||
-        data['reason'] is! String) {
-      throw invalid;
+    final checked = _previewData(data, 7);
+    if (checked['businessDate'] is! String || checked['reason'] is! String) {
+      throw const BootstrapFailure('invalid_response');
     }
-    for (final field in [
-      'observedBalanceMinor',
-      'targetBalanceMinor',
-      'deltaMinor',
-    ]) {
-      final amount = data[field];
-      if (amount is! String || int.tryParse(amount)?.toString() != amount) {
-        throw invalid;
-      }
-    }
-    return AdjustmentPreview._(Map.unmodifiable(data));
+    _minorString(checked['targetBalanceMinor']);
+    _minorString(checked['deltaMinor']);
+    return AdjustmentPreview._(checked);
   }
 
   static Map<String, AdjustmentPreview>? latest(Object? raw, bool supported) {
@@ -51,29 +63,35 @@ class AdjustmentPreview {
   }
 }
 
-class _AdjustmentForm extends StatefulWidget {
-  const _AdjustmentForm({
+class _BalanceForm extends StatefulWidget {
+  const _BalanceForm({
     required this.panel,
     required this.account,
+    required this.opening,
     required this.credentialField,
     required this.leave,
   });
   final LocalBookPanel panel;
   final String account;
+  final _Opening? opening;
   final Widget Function(String) credentialField;
   final ValueChanged<bool> leave;
 
   @override
-  State<_AdjustmentForm> createState() => _AdjustmentFormState();
+  State<_BalanceForm> createState() => _BalanceFormState();
 }
 
-class _AdjustmentFormState extends State<_AdjustmentForm> {
-  final _target = TextEditingController();
+class _BalanceFormState extends State<_BalanceForm> {
+  late final _target = TextEditingController(
+    text: widget.opening == null
+        ? ''
+        : _yuan(widget.opening!.amount, currencySign: false),
+  );
   final _date = TextEditingController(
     text: DateTime.now().toIso8601String().substring(0, 10),
   );
   final _reason = TextEditingController();
-  AdjustmentPreview? _preview;
+  _BalancePreview? _preview;
   Map<String, String>? _identity;
 
   @override
@@ -88,24 +106,34 @@ class _AdjustmentFormState extends State<_AdjustmentForm> {
     final panel = widget.panel;
     final preview = _preview;
     if (preview == null) {
-      final result = await panel.previewAdjustment!({
+      final common = {
         'accountId': widget.account,
         'sequence': panel.book.firstPage.sequence,
-        'targetYuan': _target.text.trim(),
-        'businessDate': _date.text.trim(),
-        'reason': _reason.text.trim(),
-      });
+      };
+      final result = widget.opening == null
+          ? await panel.previewAdjustment!({
+              ...common,
+              'targetYuan': _target.text.trim(),
+              'businessDate': _date.text.trim(),
+              'reason': _reason.text.trim(),
+            })
+          : await panel.previewOpening!({
+              ...common,
+              'amountYuan': _target.text.trim(),
+            });
       if (mounted && result != null) {
         setState(() {
           _preview = result;
-          _identity = result.delta == '0' ? null : _newIdentity();
+          _identity = result.unchanged
+              ? null
+              : _newIdentity(widget.opening?.eventId);
         });
       }
       return;
     }
-    if (preview.delta == '0') return;
+    if (preview.unchanged) return;
     final saved = await panel.save({
-      'kind': 'adjustment',
+      'kind': preview is OpeningPreview ? 'reviseOpening' : 'adjustment',
       'preview': preview._data,
       'identity': _identity!,
     });
@@ -144,13 +172,20 @@ class _AdjustmentFormState extends State<_AdjustmentForm> {
     final book = panel.book;
     final account = widget.account;
     final preview = _preview;
-    final balanced = preview?.delta == '0';
+    final unchanged = preview?.unchanged == true;
+    final opening = widget.opening;
+    final title = opening == null
+        ? (preview == null ? '余额对账' : '核对固定差额')
+        : (preview == null ? '修改期初' : '核对期初修改');
+    final action = opening == null
+        ? (preview == null ? '预览差额' : '确认调整')
+        : (preview == null ? '预览期初修改' : '确认修改期初');
     final ready =
         !panel.busy &&
         panel.credential.text.isNotEmpty &&
         _target.text.trim().isNotEmpty &&
-        _reason.text.trim().isNotEmpty &&
-        _date.text.trim().isNotEmpty;
+        (opening != null ||
+            (_reason.text.trim().isNotEmpty && _date.text.trim().isNotEmpty));
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -166,30 +201,51 @@ class _AdjustmentFormState extends State<_AdjustmentForm> {
         children: [
           const SizedBox(height: 12),
           Text(
-            '${book._accounts[account]!.name} · ${preview == null ? "余额对账" : "核对固定差额"}',
+            '${book._accounts[account]!.name} · $title',
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 8),
           Text(
             '观察余额 ${_yuan(book.balances[account]!)} · 观察版本 ${book.firstPage.sequence}',
           ),
+          if (opening != null) ...[
+            Text('原期初 ${_yuan(opening.amount)} · 生效日期 ${opening.businessDate}'),
+            const SizedBox(height: 8),
+            const Text('修改会从原生效日重算历史余额，日常收支不变。'),
+            if (book.adjustments?[account] case final latest?)
+              Text('上次对账的固定差额 ${latest.signedDelta} 会保留。修改后请重新核对余额。'),
+          ],
           if (preview == null) ...[
-            const Text('按当前余额计算差额，目标余额可填负数。预览不会改账。'),
+            Text(
+              opening == null
+                  ? '按当前余额计算差额，目标余额可填负数。预览不会改账。'
+                  : '新期初可以是零或负数。预览不会改账。',
+            ),
             const SizedBox(height: 16),
             _field(
               _target,
-              '目标余额（CNY）',
+              opening == null ? '目标余额（CNY）' : '新期初金额（CNY）',
               22,
               keyboard: const TextInputType.numberWithOptions(
                 decimal: true,
                 signed: true,
               ),
             ),
-            const SizedBox(height: 12),
-            _field(_date, '对账日期（YYYY-MM-DD）', 10),
-            const SizedBox(height: 12),
-            _field(_reason, '对账原因', 120),
-          ] else ...[
+            if (opening == null) ...[
+              const SizedBox(height: 12),
+              _field(_date, '对账日期（YYYY-MM-DD）', 10),
+              const SizedBox(height: 12),
+              _field(_reason, '对账原因', 120),
+            ],
+          ] else if (preview is OpeningPreview) ...[
+            const SizedBox(height: 8),
+            Text('新期初 ${_yuan(preview.amount)}'),
+            Text(
+              '当前余额 ${_yuan(preview.observed)} → ${_yuan(preview.resulting)}',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            if (unchanged) const Text('期初金额未变化，无需保存。'),
+          ] else if (preview is AdjustmentPreview) ...[
             Text('目标余额 ${_yuan(preview.target)}'),
             const SizedBox(height: 8),
             Text(
@@ -200,16 +256,18 @@ class _AdjustmentFormState extends State<_AdjustmentForm> {
             Text('对账原因 · ${preview.reason}'),
             const SizedBox(height: 8),
             Text(
-              balanced ? '余额一致，无需调整。' : '只记录这一次差额，不计入日常收支。后续流水会改变余额，不会自动追平目标。',
+              unchanged ? '余额一致，无需调整。' : '只记录这一次差额，不计入日常收支。后续流水会改变余额，不会自动追平目标。',
             ),
           ],
-          if (!balanced) ...[
+          if (!unchanged) ...[
             const SizedBox(height: 12),
-            widget.credentialField(preview == null ? '预览' : '对账'),
+            widget.credentialField(
+              preview == null ? '预览' : (opening == null ? '对账' : '修改期初'),
+            ),
             const SizedBox(height: 8),
             FilledButton(
               onPressed: ready ? _submit : null,
-              child: Text(preview == null ? '预览差额' : '确认调整'),
+              child: Text(action),
             ),
           ],
           if (panel.message case final message?) ...[
@@ -223,7 +281,9 @@ class _AdjustmentFormState extends State<_AdjustmentForm> {
             ),
           TextButton(
             onPressed: panel.busy ? null : () => widget.leave(false),
-            child: Text(balanced ? '返回账簿' : '取消对账'),
+            child: Text(
+              unchanged ? '返回账簿' : (opening == null ? '取消对账' : '取消修改'),
+            ),
           ),
         ],
       ),
