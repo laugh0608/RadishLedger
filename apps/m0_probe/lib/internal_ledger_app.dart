@@ -114,7 +114,7 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
     BootstrapFailure(code: 'local_save_uncertain') => '保存结果未定，请重新打开账簿核对上次保存。',
     BootstrapFailure(code: 'stale_month_summary') => '查询期间账务已变化。请重新解锁核对月汇总。',
     BootstrapFailure(code: 'stale_entry_page') => '翻页期间流水已变化。请重新解锁，从第一页核对。',
-    BootstrapFailure(code: 'stale_observation') => '账户余额可能已变化。请重新解锁并核对转账。',
+    BootstrapFailure(code: 'stale_observation') => '账户余额可能已变化。请重新解锁并核对流水。',
     BootstrapFailure(code: 'stale_revision') => '这笔流水已变化。请重新解锁并核对最新记录。',
     BootstrapFailure(code: 'stale_candidates') => '这笔流水存在冲突。请重新解锁核对，本次操作未提交。',
     BootstrapFailure(
@@ -344,7 +344,7 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
     InternalLedger ledger,
     LedgerIdentity identity,
     int index, {
-    bool deleted = false,
+    EntryList list = EntryList.active,
   }) async {
     EntryPage? page;
     await _submit(
@@ -354,11 +354,10 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
         input,
         index: index,
         sequence: book.firstPage.sequence,
-        deleted: deleted,
+        list: list,
       ),
       canWrite: false,
-      receiveQuery: (report) =>
-          page = book.readPage(report, index, deleted: deleted),
+      receiveQuery: (report) => page = book.readPage(report, index, list: list),
     );
     return page;
   }
@@ -405,12 +404,12 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                   clearMessage: () => setState(() => _message = null),
                   readPage: (index) =>
                       _readEntries(book, ledger, location!.identity!, index),
-                  readDeletedTransfers: (index) => _readEntries(
+                  readDeleted: (index, list) => _readEntries(
                     book,
                     ledger,
                     location!.identity!,
                     index,
-                    deleted: true,
+                    list: list,
                   ),
                   readMonth: (month) async {
                     MonthlySummary? summary;
@@ -473,6 +472,7 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                     canWrite: true,
                     savedMessage: switch (command) {
                       {'kind': 'deleteEntry'} => '已删除这笔收支',
+                      {'kind': 'restoreEntry'} => '已恢复这笔收支',
                       {'kind': 'transfer', 'change': {'action': 'delete'}} =>
                         '已删除整笔转账',
                       {'kind': 'transfer', 'change': {'action': 'restore'}} =>

@@ -111,6 +111,8 @@ pub enum Action {
         unlock: Unlock,
         #[serde(default)]
         deleted_transfers: bool,
+        #[serde(default)]
+        deleted_entries: bool,
         index: u32,
         sequence: i64,
     },
@@ -1034,10 +1036,23 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
             index,
             sequence,
             deleted_transfers,
+            deleted_entries,
             ..
         } => {
+            use crate::store::local_ledger::EntryList;
+            let list = match (deleted_transfers, deleted_entries) {
+                (false, false) => EntryList::Active,
+                (true, false) => EntryList::DeletedTransfers,
+                (false, true) => EntryList::DeletedEntries,
+                (true, true) => {
+                    return Err(CoreError::new(
+                        "invalid_entry_page",
+                        "一次只能查询一种流水列表",
+                    ));
+                }
+            };
             let store = b.open_local_query(&files, &root)?;
-            let page = store.entry_page(index, sequence, deleted_transfers)?;
+            let page = store.entry_page(index, sequence, list)?;
             return Ok(Reply::public(
                 json!({"vault":b.vault,"device":b.device,"ready":true,"entryPage":page}),
             ));

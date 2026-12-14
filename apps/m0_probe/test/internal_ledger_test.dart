@@ -774,7 +774,7 @@ void main() {
         'identity': write(30),
       }),
     );
-    await submit('保存用本地口令', '确认转账', '账户余额可能已变化。请重新解锁并核对转账。');
+    await submit('保存用本地口令', '确认转账', '账户余额可能已变化。请重新解锁并核对流水。');
     await open();
     expect(find.text('A银行 · 银行账户 · ¥95.00'), findsOneWidget);
     await tap('转账');
@@ -810,7 +810,7 @@ void main() {
   });
 
   testWidgets(
-    'delete confirmation binds the displayed revision and clears credentials on cancel',
+    'delete confirmation binds the displayed revision and clears credentials on cancel, restore rejects stale balances and wrong passwords',
     (tester) async {
       final directory = Directory.systemTemp.createTempSync(
         'radish_delete_widget_',
@@ -944,6 +944,48 @@ void main() {
       await tap('关闭账簿');
       await submit('打开账簿', _password, '最近核对的保存已提交。');
       expect(find.text('还没有流水。'), findsOneWidget);
+      await tap('已删除的收支');
+      await tap('恢复这笔收入');
+      expect(find.textContaining('2026-02 月汇总'), findsOneWidget);
+      expect(find.textContaining('余额将增加¥60.00'), findsOneWidget);
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.enterText(find.byType(TextField), _password);
+      await tap('取消恢复');
+      await tap('恢复这笔收入');
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      await tester.runAsync(
+        () => save({
+          'kind': 'entry',
+          'direction': 'income',
+          'accountId': id(1),
+          'categoryId': id(2),
+          'amountYuan': '5',
+          'businessDate': '2026-03-01',
+          'identity': write(11, 12, 13),
+        }),
+      );
+      await submit('确认恢复', _password, '账户余额可能已变化。请重新解锁并核对流水。');
+      await submit('打开账簿', _password, '最近核对的保存已提交。');
+      expect(find.text('现金账户 · 现金 · ¥105.00'), findsOneWidget);
+      await tap('已删除的收支');
+      await tap('恢复这笔收入');
+      await submit(
+        '确认恢复',
+        'wrong synthetic password',
+        '口令或恢复材料不正确，也可能是封装损坏。原账簿已保留。',
+      );
+      await submit('确认恢复', _password, '已恢复这笔收支');
+      expect(find.text('已删除的收支'), findsNothing);
+      await tap('关闭账簿');
+      await submit('打开账簿', _password, '最近核对的保存已提交。');
+      expect(find.text('现金账户 · 现金 · ¥165.00'), findsOneWidget);
+      expect(
+        find.text('2026-02-01 · 收入 · ¥60.00\n现金账户 · 合成收入'),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     },
   );

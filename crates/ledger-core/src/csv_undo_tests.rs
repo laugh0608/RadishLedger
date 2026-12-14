@@ -784,6 +784,59 @@ fn mobile_undo_rejects_stale_confirmation_and_archive_limit_without_losing_recei
 }
 
 #[test]
+fn restore_entry_excludes_undo_tombstones_but_keeps_manually_deleted_imports() {
+    let (_dir, _key, mut store) = database_v3();
+    let import = imported(
+        &mut store,
+        &(HEADER.to_owned() + ONE + &ONE.replace("src-1", "src-2")),
+        2,
+    );
+    let original = original_event(&store, &import, 2);
+    let rows = store.csv_task_rows(&import.target_id, &import.id).unwrap();
+    let task = confirm(&mut store, &import, 800, &[1], 1);
+    store
+        .publish_csv_undo_batch(&import.target_id, &task.id, 1, &no_cancel())
+        .unwrap();
+    let undo = store
+        .csv_undo_rows(&import.target_id, &task.id)
+        .unwrap()
+        .remove(0);
+    let manual = edit(&mut store, &import, 2, 1000, None);
+    let book = serde_json::to_value(store.local_book().unwrap()).unwrap();
+    let visible = book["deletedEntries"]["recentEntries"].as_array().unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0]["revisionId"], manual);
+    let restore = |event: &str, prior: &str| {
+        serde_json::from_value(serde_json::json!({
+        "kind":"restoreEntry","identity":{"operationId":id(1010),"revisionId":id(1011),"eventId":event},
+        "previousRevisionId":prior, "sequence":book["sequence"]
+    })).unwrap()
+    };
+    let before = store.content_digest().unwrap();
+    let result = store.save_local(restore(&undo.event_id, &undo.revision_id), |_| {
+        panic!("restored undo")
+    });
+    assert_eq!(result.err().unwrap().code, "stale_revision");
+    assert_eq!(store.content_digest().unwrap(), before);
+    store
+        .save_local(restore(rows[1].event_id.as_ref().unwrap(), &manual), |_| {
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.revision_event(&id(1011)).unwrap(), Some(original));
+    assert!(
+        store
+            .publish_csv_undo_batch(&import.target_id, &task.id, 1, &no_cancel())
+            .unwrap()
+            .replayed
+    );
+    assert_eq!(
+        store.snapshot(&[]).unwrap().deleted_event_ids,
+        [undo.event_id].into()
+    );
+}
+
+#[test]
 fn original_receipt_never_redeletes_explicitly_restored_revision() {
     let (_dir, _key, mut store) = database_v3();
     let import = imported(&mut store, &(HEADER.to_owned() + ONE), 1);

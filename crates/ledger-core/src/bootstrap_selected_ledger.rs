@@ -11,7 +11,11 @@ use crate::crypto::{self, Envelope, Secret};
 use crate::csv_import::mobile as csv;
 #[cfg(not(target_os = "ios"))]
 use crate::store::ImportPoint;
-use crate::store::{Store, local_ledger::BookView, snapshot_store::materialized};
+use crate::store::{
+    Store,
+    local_ledger::{BookView, EntryList},
+    snapshot_store::materialized,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -286,7 +290,7 @@ pub(super) fn run(
         registration.with_store(directory, input, writable, |mut store| {
             let content = match operation {
                 Operation::ReadEntries { index, sequence } => {
-                    json!({"ready":true,"entryPage":store.entry_page(index, sequence, false)?})
+                    json!({"ready":true,"entryPage":store.entry_page(index, sequence, EntryList::Active)?})
                 }
                 Operation::ReadMonth { month, sequence } => {
                     json!({"ready":true,"monthSummary":store.month_summary(month, sequence)?})

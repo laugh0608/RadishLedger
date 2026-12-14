@@ -14,6 +14,7 @@ class LocalBook {
     this.balances,
     this.firstPage,
     this.deletedTransfers,
+    this.deletedEntries,
     this.lastSaveCommitted,
     this.readOnly,
     this.ordinary,
@@ -34,7 +35,14 @@ class LocalBook {
           : EntryPage.fromJson(
               book['deletedTransfers'],
               index: 0,
-              deleted: true,
+              list: EntryList.deletedTransfers,
+            ),
+      book['deletedEntries'] == null
+          ? null
+          : EntryPage.fromJson(
+              book['deletedEntries'],
+              index: 0,
+              list: EntryList.deletedEntries,
             ),
       report['lastSaveCommitted'] as bool?,
       report['fixtureComplete'] == true,
@@ -42,6 +50,7 @@ class LocalBook {
     );
     result._validate(result.firstPage);
     if (result.deletedTransfers case final deleted?) result._validate(deleted);
+    if (result.deletedEntries case final deleted?) result._validate(deleted);
     return result;
   }
 
@@ -59,32 +68,35 @@ class LocalBook {
   final Map<String, String> balances;
   final EntryPage firstPage;
   final EntryPage? deletedTransfers;
+  final EntryPage? deletedEntries;
 
   EntryPage readPage(
     Map<String, dynamic> report,
     int index, {
-    bool deleted = false,
+    EntryList list = EntryList.active,
   }) {
     final page = EntryPage.fromJson(
       report['entryPage'],
       index: index,
-      deleted: deleted,
+      list: list,
     );
     _validate(page);
     return page;
   }
 
   void _validate(EntryPage page) {
-    if (page.sequence != firstPage.sequence) {
+    if (page.sequence != firstPage.sequence || (page.deleted && !ordinary)) {
       throw const BootstrapFailure('invalid_response');
     }
     for (final row in page._entries) {
-      if (!_accounts.containsKey(row.accountId) ||
+      if ((page.list == EntryList.deletedEntries &&
+              !_directions.containsKey(row.kind)) ||
+          (page.list == EntryList.deletedTransfers && !row.transfer) ||
+          !_accounts.containsKey(row.accountId) ||
           (row.transfer
               ? !_accounts.containsKey(row.toAccountId) ||
                     row.accountId == row.toAccountId
-              : page.deleted ||
-                    !_categories.containsKey(row.categoryId) ||
+              : !_categories.containsKey(row.categoryId) ||
                     !_entryKinds.containsKey(row.kind))) {
         throw const BootstrapFailure('invalid_response');
       }
@@ -101,18 +113,18 @@ class EntryPage {
     this.index,
     this.sequence,
     this.hasMore,
-    this.deleted,
+    this.list,
     this._entries,
   );
 
   factory EntryPage.fromJson(
     dynamic value, {
     required int index,
-    bool deleted = false,
+    EntryList list = EntryList.active,
   }) {
     if (value is! Map<String, dynamic> ||
         value['pageIndex'] != index ||
-        value['deleted'] != deleted ||
+        value['deleted'] != (list != EntryList.active) ||
         value['sequence'] is! int ||
         value['hasMore'] is! bool ||
         value['recentEntries'] is! List) {
@@ -122,7 +134,7 @@ class EntryPage {
       index,
       value['sequence'] as int,
       value['hasMore'] as bool,
-      deleted,
+      list,
       [
         for (final row
             in (value['recentEntries'] as List).cast<Map<String, dynamic>>())
@@ -134,7 +146,13 @@ class EntryPage {
   final int index;
   final int sequence;
   final bool hasMore;
-  final bool deleted;
+  final EntryList list;
+  bool get deleted => list != EntryList.active;
+  String get title => switch (list) {
+    EntryList.active => '完整流水',
+    EntryList.deletedTransfers => '已删除的转账',
+    EntryList.deletedEntries => '已删除的收支',
+  };
   final List<_BookEntry> _entries;
 }
 
@@ -212,7 +230,7 @@ class LocalBookPanel extends StatefulWidget {
     required this.clearMessage,
     required this.save,
     required this.readPage,
-    this.readDeletedTransfers,
+    this.readDeleted,
     required this.readMonth,
     required this.export,
     required this.openCsvPreview,
@@ -229,7 +247,7 @@ class LocalBookPanel extends StatefulWidget {
   final String? message;
   final VoidCallback clearMessage;
   final Future<EntryPage?> Function(int) readPage;
-  final Future<EntryPage?> Function(int)? readDeletedTransfers;
+  final Future<EntryPage?> Function(int, EntryList)? readDeleted;
   final Future<MonthlySummary?> Function(String) readMonth;
   final Future<bool> Function(Map<String, Object?>) save;
 
@@ -323,11 +341,11 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
 
   void _navigate(int index) {
     if (index == 0) {
-      _showPage(
-        _history!.deleted
-            ? widget.book.deletedTransfers
-            : widget.book.firstPage,
-      );
+      _showPage(switch (_history!.list) {
+        EntryList.active => widget.book.firstPage,
+        EntryList.deletedTransfers => widget.book.deletedTransfers,
+        EntryList.deletedEntries => widget.book.deletedEntries,
+      });
       return;
     }
     widget.clearMessage();
@@ -335,10 +353,9 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
   }
 
   Future<void> _readPage(int index) async {
-    final read = _history!.deleted
-        ? widget.readDeletedTransfers!
-        : widget.readPage;
-    final page = await read(index);
+    final page = _history!.deleted
+        ? await widget.readDeleted!(index, _history!.list)
+        : await widget.readPage(index);
     if (mounted && page != null) _showPage(page);
   }
 
@@ -419,8 +436,15 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
 
   Future<void> _save(_Form form) async {
     final Map<String, Object?> command = switch (form) {
-      _Form.transfer || _Form.restore => _transferCommand(form),
-      _Form.delete when _original!.transfer => _transferCommand(form),
+      _Form.transfer => _transferCommand(form),
+      _Form.delete ||
+      _Form.restore when _original!.transfer => _transferCommand(form),
+      _Form.restore => {
+        'kind': 'restoreEntry',
+        'identity': _identity(),
+        'previousRevisionId': _original!.revisionId,
+        'sequence': widget.book.firstPage.sequence,
+      },
       _Form.account => {
         'kind': 'account',
         'id': _referenceId ??= _newId(),
@@ -618,6 +642,16 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
     final refund = entry && _direction == 'refund';
     final account = form == _Form.account;
     final deleting = form == _Form.delete;
+    final restoring = form == _Form.restore;
+    final archived =
+        restoring &&
+        (widget.book._accounts[_original!.accountId]!.archived ||
+            widget.book._categories[_original!.categoryId]!.archived);
+    final action = deleting
+        ? '删除'
+        : restoring
+        ? '恢复'
+        : '保存';
     final hasReferences = !entry || (_account != null && _category != null);
     final noCategories = _categories.isEmpty;
     return [
@@ -627,10 +661,20 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
         _Form.entry => '记一笔',
         _Form.revise => '编辑收支',
         _Form.delete => '删除收支',
-        _Form.transfer || _Form.restore => throw StateError('转账使用独立表单'),
+        _Form.restore => '恢复收支',
+        _Form.transfer => throw StateError('转账使用独立表单'),
       }),
       if (_original case final original?) ...[
-        Text('原记录\n${original.describe(widget.book)}'),
+        Text(
+          '${restoring ? "已删除记录" : "原记录"}\n${original.describe(widget.book)}',
+        ),
+        if (restoring)
+          Text(
+            '恢复后将按原日期重新计入流水和${original.businessDate.substring(0, 7)} 月汇总，'
+            '${widget.book._accounts[original.accountId]!.name}余额将'
+            '${original.kind == 'expense' ? '减少' : '增加'}${_yuan(original.amountMinor)}。',
+          ),
+        if (archived) const Text('原账户或分类已归档，暂时无法恢复这笔收支。'),
         if (deleting)
           Text(
             '这笔${_directions[original.kind]}将从流水和当月汇总中移除，'
@@ -676,7 +720,7 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
         if (noCategories) Text('请先新建${_directions[_categoryKind]}分类。'),
         if (refund) const Text('按实际到账日期冲减当月分类支出，不修改原消费。'),
       ],
-      if (!deleting && form != _Form.category) ...[
+      if (!deleting && !restoring && form != _Form.category) ...[
         _text(
           _amount,
           account ? '期初金额（CNY）' : '金额（CNY）',
@@ -696,19 +740,20 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
           10,
         ),
       ],
-      if (_needsCredential)
-        _credentialField(deleting ? '删除' : '保存', enabled: hasReferences),
+      if (_needsCredential && !archived)
+        _credentialField(action, enabled: hasReferences),
       FilledButton(
-        onPressed: widget.busy || !hasReferences || _missingCredential
+        onPressed:
+            widget.busy || archived || !hasReferences || _missingCredential
             ? null
             : () => _save(form),
-        child: Text(deleting ? '确认删除' : '保存到本机'),
+        child: Text(deleting || restoring ? '确认$action' : '保存到本机'),
       ),
       if (widget.message case final message?)
         Semantics(liveRegion: true, child: Text(message)),
       TextButton(
         onPressed: widget.busy ? null : _askDiscard,
-        child: Text(deleting ? '取消删除' : '取消录入'),
+        child: Text(deleting || restoring ? '取消$action' : '取消录入'),
       ),
     ];
   }
@@ -773,10 +818,10 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
     if (book._categories.isEmpty) const Text('还没有分类。'),
     for (final category in book._categories.values)
       Text('${category.name} · ${_directions[category.kind]}'),
-    if (book.deletedTransfers case final deleted?)
+    for (final deleted in [book.deletedEntries, book.deletedTransfers].nonNulls)
       TextButton(
         onPressed: widget.busy ? null : () => _showPage(deleted),
-        child: const Text('已删除的转账'),
+        child: Text(deleted.title),
       ),
     Text('最近流水（最多 20 笔）', style: Theme.of(context).textTheme.titleMedium),
     TextButton(
@@ -848,9 +893,11 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
 
   List<Widget> _historyView(LocalBook book, EntryPage page) => [
     Text(
-      '${page.deleted ? '已删除的转账' : '完整流水'} · 第 ${page.index + 1} 页',
+      '${page.title} · 第 ${page.index + 1} 页',
       style: Theme.of(context).textTheme.titleMedium,
     ),
+    if (page.list == EntryList.deletedEntries)
+      const Text('仅列出手动删除的收入和支出，不含 CSV 批次撤销的记录。'),
     if (_requestedPage case final next?) ...[
       if (_needsCredential) _credentialField('翻页'),
       FilledButton(
@@ -901,7 +948,7 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
       if (page.deleted && !book.readOnly)
         TextButton.icon(
           icon: const Icon(Icons.restore),
-          label: const Text('恢复这笔转账'),
+          label: Text('恢复这笔${entry.label}'),
           onPressed: widget.busy
               ? null
               : () => _open(_Form.restore, original: entry),

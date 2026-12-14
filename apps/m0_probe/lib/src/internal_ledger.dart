@@ -13,6 +13,8 @@ enum InternalLedgerState {
   selectedRestore,
 }
 
+enum EntryList { active, deletedTransfers, deletedEntries }
+
 enum LedgerUnlock { password, recovery, system }
 
 typedef LedgerIdentity = (String, String);
@@ -186,11 +188,12 @@ class InternalLedger {
     Uint8List input, {
     required int index,
     required int sequence,
-    bool deleted = false,
+    EntryList list = EntryList.active,
   }) => _authenticated(
     {
       'kind': 'readEntries',
-      if (deleted) 'deleted_transfers': true,
+      if (list == EntryList.deletedTransfers) 'deleted_transfers': true,
+      if (list == EntryList.deletedEntries) 'deleted_entries': true,
       'unlock': unlock.name,
       'index': index,
       'sequence': sequence,
