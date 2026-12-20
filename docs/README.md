@@ -31,7 +31,7 @@
 | 如何修改期初并核对历史影响 | [期初余额修改](development/mobile-core-prototype.md#825-普通账簿期初余额修改) · [界面验收](design/mobile-experience.md#133-修改期初余额) |
 | 如何从月报核对支出分类净额 | [已有月汇总](development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计) · [明细下钻验收设计](design/mobile-experience.md#135-普通账簿月报支出分类明细) |
 | 如何改名、归档或重新启用账户与分类 | [管理流程及回执兼容](development/mobile-core-prototype.md#826-普通账簿账户和分类管理) · [A06 操作](design/mobile-experience.md#134-账户和分类管理) |
-| R04 两级分类如何进入实现 | [前置评审清单](design/category-hierarchy-review.md) · [schema 草案](design/category-hierarchy-schema.md) · [合成案例](validation/category-hierarchy-cases.md) |
+| R04 Rust schema 与后续边界 | [前置评审与实现边界](design/category-hierarchy-review.md) · [schema 设计与实现状态](design/category-hierarchy-schema.md) · [合成案例](validation/category-hierarchy-cases.md) |
 | 手机布局、家族视觉和私有参考如何约束 | [移动端 UI 规范](design/mobile-experience.md)、[UI 采用决策](adr/0003-ui-family-and-private-references.md) |
 | 日常开发、分支、版本和验证怎么做 | [开发规范](development/README.md) |
 | 协作、Git、PR、Rulesets 与自动化如何约束 | [治理导航](governance/README.md) |
