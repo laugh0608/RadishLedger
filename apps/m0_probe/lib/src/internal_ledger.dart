@@ -219,6 +219,27 @@ class InternalLedger {
     expected,
   );
 
+  Future<BootstrapResult> readMonthCategory(
+    LedgerIdentity expected,
+    LedgerUnlock unlock,
+    Uint8List input, {
+    required String month,
+    required String categoryId,
+    required int index,
+    required int sequence,
+  }) => _authenticated(
+    {
+      'kind': 'readMonthCategory',
+      'unlock': unlock.name,
+      'month': month,
+      'category_id': categoryId,
+      'index': index,
+      'sequence': sequence,
+    },
+    input,
+    expected,
+  );
+
   Future<BootstrapResult> previewAdjustment(
     LedgerIdentity expected,
     LedgerUnlock unlock,

@@ -111,6 +111,34 @@ class LocalBook {
     return page;
   }
 
+  MonthlyCategoryPage readMonthCategory(
+    Map<String, dynamic> report,
+    String month,
+    ({String id, String name, String minor}) category,
+    int index,
+  ) {
+    final page = MonthlyCategoryPage.fromReport(
+      report,
+      month: month,
+      categoryId: category.id,
+      index: index,
+      sequence: firstPage.sequence,
+    );
+    if (page.categoryName != category.name ||
+        page.netExpenseMinor != category.minor ||
+        page.sequence != firstPage.sequence ||
+        page.entries.any(
+          (entry) =>
+              entry.categoryId != category.id ||
+              !entry.businessDate.startsWith(page.month) ||
+              !_accounts.containsKey(entry.accountId) ||
+              !_entryKinds.containsKey(entry.kind),
+        )) {
+      throw const BootstrapFailure('invalid_response');
+    }
+    return page;
+  }
+
   void _validate(EntryPage page) {
     if (page.sequence != firstPage.sequence || (page.deleted && !ordinary)) {
       throw const BootstrapFailure('invalid_response');
@@ -233,6 +261,16 @@ class _BookEntry {
       categoryId = row['categoryId'] as String?,
       amountMinor = row['amountMinor'] as String;
 
+  _BookEntry.fromCategoryEntry(MonthlyCategoryEntry entry)
+    : id = entry.id,
+      revisionId = entry.revisionId,
+      kind = entry.kind,
+      businessDate = entry.businessDate,
+      accountId = entry.accountId,
+      toAccountId = null,
+      categoryId = entry.categoryId,
+      amountMinor = entry.amountMinor;
+
   final String id;
   final String revisionId;
   final String kind;
@@ -278,7 +316,7 @@ List<Widget> _discardChoices({
   TextButton(onPressed: discard, child: const Text('丢弃输入')),
 ];
 
-enum _MonthView { choose, report }
+enum _MonthView { choose, report, category }
 
 enum _Form { account, category, entry, revise, delete, transfer, restore }
 
@@ -327,6 +365,7 @@ class LocalBookPanel extends StatefulWidget {
     this.previewAdjustment,
     this.previewOpening,
     required this.readMonth,
+    this.readMonthCategory,
     required this.export,
     required this.openCsvPreview,
     this.openCsvImport,
@@ -344,6 +383,12 @@ class LocalBookPanel extends StatefulWidget {
   final Future<EntryPage?> Function(int) readPage;
   final Future<EntryPage?> Function(int, EntryList)? readDeleted;
   final Future<MonthlySummary?> Function(String) readMonth;
+  final Future<MonthlyCategoryPage?> Function(
+    String,
+    ({String id, String name, String minor}),
+    int,
+  )?
+  readMonthCategory;
   final Future<AdjustmentPreview?> Function(Map<String, Object?>)?
   previewAdjustment;
   final Future<OpeningPreview?> Function(Map<String, Object?>)? previewOpening;
@@ -390,6 +435,8 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
 
   _MonthView? _monthView;
   MonthlySummary? _summary;
+  ({String id, String name, String minor})? _monthlyCategory;
+  MonthlyCategoryPage? _categoryPage;
   _Form? _form;
   _BookEntry? _original;
   String _accountKind = 'cash';
@@ -423,11 +470,18 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
   void _leaveMonth() {
     widget.clearMessage();
     widget.credential.clear();
-    setState(
-      () => _monthView = _monthView == _MonthView.choose && _summary != null
-          ? _MonthView.report
-          : null,
-    );
+    setState(() {
+      if (_monthView == _MonthView.category && _summary != null) {
+        _monthlyCategory = null;
+        _categoryPage = null;
+        _requestedCategoryPage = null;
+        _monthView = _MonthView.report;
+      } else {
+        _monthView = _monthView == _MonthView.choose && _summary != null
+            ? _MonthView.report
+            : null;
+      }
+    });
   }
 
   Future<void> _readMonth() async {
@@ -438,6 +492,40 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
         _monthView = _MonthView.report;
       });
     }
+  }
+
+  int? _requestedCategoryPage;
+
+  void _openCategory(({String id, String name, String minor}) category) {
+    if (widget.readMonthCategory == null) return;
+    widget.clearMessage();
+    widget.credential.clear();
+    setState(() {
+      _monthlyCategory = category;
+      _categoryPage = null;
+      _requestedCategoryPage = null;
+      _monthView = _MonthView.category;
+    });
+  }
+
+  Future<void> _readCategoryPage(int index) async {
+    final category = _monthlyCategory;
+    final month = _summary?.month;
+    if (category == null || month == null) return;
+    final page = await widget.readMonthCategory!(month, category, index);
+    if (mounted && page != null) {
+      widget.credential.clear();
+      setState(() {
+        _categoryPage = page;
+        _requestedCategoryPage = null;
+      });
+    }
+  }
+
+  void _navigateCategory(int index) {
+    if (index == 0 && _categoryPage?.index == 0) return;
+    widget.clearMessage();
+    setState(() => _requestedCategoryPage = index);
   }
 
   void _shiftMonth(String month, int offset) {
@@ -1011,6 +1099,9 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
       ];
     }
     final summary = _summary!;
+    if (_monthView == _MonthView.category) {
+      return _categoryView(widget.book, summary);
+    }
     return [
       Text(
         '${summary.month} 月汇总',
@@ -1044,11 +1135,103 @@ class _LocalBookPanelState extends State<LocalBookPanel> {
       Text('支出分类净额', style: Theme.of(context).textTheme.titleSmall),
       if (summary.categories.isEmpty) const Text('还没有支出分类。'),
       for (final row in summary.categories)
-        Text('${row.name} · ${_yuan(row.minor)}'),
+        if (widget.book.ordinary && widget.readMonthCategory != null)
+          TextButton(
+            onPressed: widget.busy ? null : () => _openCategory(row),
+            child: Text('${row.name} · ${_yuan(row.minor)}'),
+          )
+        else
+          Text('${row.name} · ${_yuan(row.minor)}'),
       TextButton(
         onPressed: widget.busy ? null : _leaveMonth,
         child: const Text('返回账簿'),
       ),
+    ];
+  }
+
+  List<Widget> _categoryView(LocalBook book, MonthlySummary summary) {
+    final category = _monthlyCategory!;
+    final page = _categoryPage;
+    if (page == null) {
+      return [
+        Text(
+          '${summary.month} · ${category.name}',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        Text('分类净支出 ${_yuan(category.minor)}'),
+        const Text('明细包含当月支出和退款，跨页后各页合计才是完整明细。'),
+        if (_needsCredential) _credentialField('查询'),
+        FilledButton(
+          onPressed: widget.busy || _missingCredential
+              ? null
+              : () => _readCategoryPage(0),
+          child: const Text('读取分类明细'),
+        ),
+        if (widget.message case final message?)
+          Semantics(liveRegion: true, child: Text(message)),
+        TextButton(
+          onPressed: widget.busy ? null : _leaveMonth,
+          child: const Text('返回月汇总'),
+        ),
+      ];
+    }
+    final requested = _requestedCategoryPage;
+    return [
+      Text(
+        '${page.month} · ${page.categoryName} · 第 ${page.index + 1} 页',
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+      Text('分类净支出 ${_yuan(page.netExpenseMinor)}'),
+      if (requested case final next?) ...[
+        if (_needsCredential) _credentialField('翻页'),
+        FilledButton(
+          onPressed: widget.busy || _missingCredential
+              ? null
+              : () => _readCategoryPage(next),
+          child: Text('读取第 ${next + 1} 页'),
+        ),
+        TextButton(
+          onPressed: widget.busy
+              ? null
+              : () => setState(() => _requestedCategoryPage = null),
+          child: const Text('取消翻页'),
+        ),
+      ] else ...[
+        Wrap(
+          children: [
+            if (page.index > 0)
+              TextButton(
+                onPressed: widget.busy
+                    ? null
+                    : () => _navigateCategory(page.index - 1),
+                child: const Text('上一页'),
+              ),
+            if (page.hasMore)
+              TextButton(
+                onPressed: widget.busy
+                    ? null
+                    : () => _navigateCategory(page.index + 1),
+                child: const Text('下一页'),
+              ),
+            TextButton(
+              onPressed: widget.busy ? null : _leaveMonth,
+              child: const Text('返回月汇总'),
+            ),
+          ],
+        ),
+        if (page.entries.isEmpty) const Text('这个月没有该分类明细。'),
+        for (final entry in page.entries)
+          Text(_BookEntry.fromCategoryEntry(entry).describe(book)),
+        if (page.hasMore)
+          OutlinedButton(
+            onPressed: widget.busy
+                ? null
+                : () => _navigateCategory(page.index + 1),
+            child: const Text('继续查看下一页'),
+          ),
+      ],
+      if (widget.message case final message?)
+        Semantics(liveRegion: true, child: Text(message)),
     ];
   }
 

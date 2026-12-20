@@ -1,6 +1,177 @@
 use super::*;
 use crate::store::DbKey;
 
+#[test]
+fn month_category_pages_filter_by_month_and_category_and_reject_stale_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("month-category.db");
+    let key = DbKey::random().unwrap();
+    let mut store = Store::create(&path, &key).unwrap();
+    let id = |n: u32| format!("{n:032x}");
+    let account = id(1);
+    let category = id(2);
+    let other_category = id(3);
+    let empty_category = id(4);
+    store.add_account(&account, "cash", "现金").unwrap();
+    store.add_category(&category, "expense", "餐饮").unwrap();
+    store
+        .add_category(&other_category, "expense", "交通")
+        .unwrap();
+    store
+        .add_category(&empty_category, "expense", "其他")
+        .unwrap();
+    for n in 1..=21 {
+        store
+            .save_local(
+                LedgerCommand::Entry {
+                    direction: Direction::Expense,
+                    amount_yuan: "1".into(),
+                    business_date: "2026-02-01".into(),
+                    account_id: account.clone(),
+                    category_id: category.clone(),
+                    identity: WriteIdentity {
+                        event_id: id(100 + n),
+                        revision_id: id(200 + n),
+                        operation_id: id(300 + n),
+                    },
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+    }
+    store
+        .save_local(
+            LedgerCommand::Entry {
+                direction: Direction::Refund,
+                amount_yuan: "0.50".into(),
+                business_date: "2026-02-02".into(),
+                account_id: account.clone(),
+                category_id: category.clone(),
+                identity: WriteIdentity {
+                    event_id: id(400),
+                    revision_id: id(500),
+                    operation_id: id(600),
+                },
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    store
+        .save_local(
+            LedgerCommand::Entry {
+                direction: Direction::Expense,
+                amount_yuan: "9".into(),
+                business_date: "2026-01-31".into(),
+                account_id: account.clone(),
+                category_id: category.clone(),
+                identity: WriteIdentity {
+                    event_id: id(700),
+                    revision_id: id(701),
+                    operation_id: id(702),
+                },
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    store
+        .save_local(
+            LedgerCommand::Entry {
+                direction: Direction::Expense,
+                amount_yuan: "3".into(),
+                business_date: "2026-02-03".into(),
+                account_id: account.clone(),
+                category_id: other_category,
+                identity: WriteIdentity {
+                    event_id: id(800),
+                    revision_id: id(801),
+                    operation_id: id(802),
+                },
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    drop(store);
+
+    let reader = Store::open_readonly(&path, &key).unwrap();
+    let sequence = reader.sequence().unwrap();
+    let first = reader
+        .month_category_page("2026-02".into(), category.clone(), 0, sequence)
+        .unwrap();
+    assert_eq!(first.category_name, "餐饮");
+    assert_eq!(first.net_expense_minor, "2050");
+    assert_eq!(first.recent_entries.len(), 20);
+    assert!(first.has_more);
+    assert_eq!(first.recent_entries[0].kind, EventKind::Refund);
+    assert!(
+        first
+            .recent_entries
+            .iter()
+            .all(|entry| entry.business_date.starts_with("2026-02"))
+    );
+    let second = reader
+        .month_category_page("2026-02".into(), category.clone(), 1, sequence)
+        .unwrap();
+    assert_eq!(second.recent_entries.len(), 2);
+    assert!(!second.has_more);
+    assert_eq!(
+        first
+            .recent_entries
+            .iter()
+            .chain(second.recent_entries.iter())
+            .filter(|entry| entry.kind == EventKind::Expense)
+            .count(),
+        21
+    );
+    assert_eq!(
+        reader
+            .month_category_page("2026-01".into(), category.clone(), 0, sequence)
+            .unwrap()
+            .recent_entries
+            .len(),
+        1
+    );
+    let empty = reader
+        .month_category_page("2026-02".into(), empty_category, 0, sequence)
+        .unwrap();
+    assert_eq!(empty.net_expense_minor, "0");
+    assert!(empty.recent_entries.is_empty() && !empty.has_more);
+    assert_eq!(
+        reader
+            .month_category_page("2026-02".into(), id(999), 0, sequence)
+            .err()
+            .unwrap()
+            .code,
+        "invalid_category_detail"
+    );
+
+    let mut writer = Store::open(&path, &key).unwrap();
+    writer
+        .save_local(
+            LedgerCommand::Entry {
+                direction: Direction::Expense,
+                amount_yuan: "1".into(),
+                business_date: "2026-02-04".into(),
+                account_id: account,
+                category_id: category.clone(),
+                identity: WriteIdentity {
+                    event_id: id(900),
+                    revision_id: id(901),
+                    operation_id: id(902),
+                },
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(
+        reader
+            .month_category_page("2026-02".into(), category, 1, sequence)
+            .err()
+            .unwrap()
+            .code,
+        "stale_month_category_page"
+    );
+}
+
 fn delete(event_id: &str, previous: &str, operation: &str, revision: &str) -> LedgerCommand {
     LedgerCommand::DeleteEntry {
         previous_revision_id: previous.into(),

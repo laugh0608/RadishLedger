@@ -113,6 +113,8 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
       '结果未定，请重新核对原账簿。',
     BootstrapFailure(code: 'local_save_uncertain') => '保存结果未定，请重新打开账簿核对上次保存。',
     BootstrapFailure(code: 'stale_month_summary') => '查询期间账务已变化。请重新解锁核对月汇总。',
+    BootstrapFailure(code: 'stale_month_category_page') =>
+      '查询期间账务已变化。请重新解锁核对月汇总和分类明细。',
     BootstrapFailure(code: 'stale_entry_page') => '翻页期间流水已变化。请重新解锁，从第一页核对。',
     BootstrapFailure(code: 'stale_observation') => '账户余额可能已变化。请重新解锁并核对流水。',
     BootstrapFailure(code: 'adjustment_conflict') =>
@@ -267,6 +269,7 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                       error.code == 'stale_candidates' ||
                       error.code == 'stale_entry_page' ||
                       error.code == 'stale_month_summary' ||
+                      error.code == 'stale_month_category_page' ||
                       receiveQuery != null &&
                           const {
                             'selection_changed',
@@ -470,6 +473,32 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                     );
                     return summary;
                   },
+                  readMonthCategory: book.ordinary
+                      ? (month, category, index) async {
+                          MonthlyCategoryPage? page;
+                          final sequence = book.firstPage.sequence;
+                          await _submit(
+                            (input) => ledger.readMonthCategory(
+                              location!.identity!,
+                              _method,
+                              input,
+                              month: month,
+                              categoryId: category.id,
+                              index: index,
+                              sequence: sequence,
+                            ),
+                            canWrite: false,
+                            receiveQuery: (report) =>
+                                page = book.readMonthCategory(
+                                  report,
+                                  month,
+                                  category,
+                                  index,
+                                ),
+                          );
+                          return page;
+                        }
+                      : null,
                   openCsvImport: () async {
                     final original = location!;
                     _lock();

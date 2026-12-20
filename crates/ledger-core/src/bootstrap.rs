@@ -129,6 +129,13 @@ pub enum Action {
         month: String,
         sequence: i64,
     },
+    ReadMonthCategory {
+        unlock: Unlock,
+        month: String,
+        category_id: String,
+        index: u32,
+        sequence: i64,
+    },
     CsvInputLimits,
     InspectCsvInput {
         has_header: bool,
@@ -887,6 +894,7 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         | Action::PreviewAdjustment { unlock, .. }
         | Action::PreviewOpening { unlock, .. }
         | Action::ReadMonth { unlock, .. }
+        | Action::ReadMonthCategory { unlock, .. }
         | Action::CsvImport { unlock, .. }
         | Action::PreviewCsvUndo { unlock, .. }
         | Action::CsvUndo { unlock, .. }
@@ -1096,6 +1104,20 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
             return Ok(Reply::public(
                 json!({"vault":b.vault,"device":b.device,"ready":true,"monthSummary":summary}),
             ));
+        }
+        Action::ReadMonthCategory {
+            month,
+            category_id,
+            index,
+            sequence,
+            ..
+        } => {
+            let store = b.open_local_query(&files, &root)?;
+            let page = store.month_category_page(month, category_id, index, sequence)?;
+            return Ok(Reply::public(json!({
+                "vault":b.vault,"device":b.device,"ready":true,
+                "monthCategoryPage":page
+            })));
         }
         Action::CsvReferences { .. } => {
             let store = b.open_local_query(&files, &root)?;

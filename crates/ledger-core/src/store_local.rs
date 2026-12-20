@@ -211,6 +211,19 @@ pub(crate) struct MonthSummary {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct MonthCategoryPage {
+    month: String,
+    category_id: String,
+    category_name: String,
+    net_expense_minor: String,
+    sequence: i64,
+    page_index: u32,
+    has_more: bool,
+    recent_entries: Vec<LocalEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct LocalEntry {
     id: String,
     revision_id: String,
@@ -651,6 +664,123 @@ impl Store {
                 .into_iter()
                 .map(|category| (category.id, category.name))
                 .collect(),
+        })
+    }
+
+    pub(crate) fn month_category_page(
+        &self,
+        month: String,
+        category_id: String,
+        index: u32,
+        sequence: i64,
+    ) -> Result<MonthCategoryPage> {
+        valid_id(&category_id)?;
+        let tx = self.connection.unchecked_transaction().map_err(db_error)?;
+        if !matches!(book_version(&tx)?, 1..=3) {
+            return Err(CoreError::new(
+                "invalid_entry_kind",
+                "仅普通账簿可查看支出分类明细",
+            ));
+        }
+        let current = super::read_sequence(&tx)?;
+        if current != sequence {
+            return Err(CoreError::new(
+                "stale_month_category_page",
+                "账务已变化，请重新打开账簿核对分类明细",
+            ));
+        }
+        let category_name: String = tx
+            .query_row(
+                "SELECT name FROM categories WHERE id=?1 AND kind='expense'",
+                [&category_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?
+            .ok_or_else(|| CoreError::new("invalid_category_detail", "支出分类不存在"))?;
+        let mut projection = read_snapshot(&tx, std::slice::from_ref(&month))?.projection;
+        let report = projection
+            .monthly_reports
+            .remove(&month)
+            .ok_or_else(|| CoreError::new("invalid_report", "未能取得所选业务月份的汇总"))?;
+        let mut statement = tx
+            .prepare(
+                "SELECT s.event_id,s.revision_id,r.payload,a.id,c.id
+                 FROM selected s
+                 JOIN revisions cur ON cur.id=s.revision_id AND cur.event_id=s.event_id
+                 JOIN revisions r ON r.id=cur.id AND r.event_id=s.event_id
+                 LEFT JOIN accounts a ON a.id=json_extract(r.payload,'$.accountId')
+                 LEFT JOIN categories c ON c.id=json_extract(r.payload,'$.categoryId')
+                 WHERE cur.payload IS NOT NULL
+                   AND json_extract(r.payload,'$.kind') IN ('expense','refund')
+                   AND json_extract(r.payload,'$.businessDate') LIKE ?1
+                   AND json_extract(r.payload,'$.categoryId')=?2
+                 ORDER BY json_extract(r.payload,'$.businessDate') DESC,s.event_id DESC
+                 LIMIT ?3 OFFSET ?4",
+            )
+            .map_err(db_error)?;
+        let mut rows = statement
+            .query(rusqlite::params![
+                format!("{month}%"),
+                &category_id,
+                ENTRIES_PER_PAGE + 1,
+                i64::from(index) * ENTRIES_PER_PAGE,
+            ])
+            .map_err(db_error)?;
+        let mut recent_entries = Vec::new();
+        while let Some(row) = rows.next().map_err(db_error)? {
+            let payload: String = row.get(2).map_err(db_error)?;
+            let event: Event = serde_json::from_str(&payload)
+                .map_err(|_| CoreError::new("corrupt_fact", "账务事实无法解释"))?;
+            event.validate()?;
+            if !matches!(event.kind, EventKind::Expense | EventKind::Refund) {
+                return Err(CoreError::new("corrupt_fact", "分类明细包含无效流水"));
+            }
+            let account_id = row
+                .get::<_, Option<String>>(3)
+                .map_err(db_error)?
+                .ok_or_else(|| CoreError::new("missing_account", "无法解释流水的原账户"))?;
+            let row_category = row
+                .get::<_, Option<String>>(4)
+                .map_err(db_error)?
+                .ok_or_else(|| CoreError::new("missing_category", "无法解释流水的原分类"))?;
+            recent_entries.push(LocalEntry {
+                id: row.get(0).map_err(db_error)?,
+                revision_id: row.get(1).map_err(db_error)?,
+                kind: event.kind,
+                business_date: event.business_date,
+                references: EntryReferences::Classified {
+                    account_id,
+                    category_id: row_category,
+                },
+                amount_minor: event.amount_minor,
+            });
+        }
+        if index > 0 && recent_entries.is_empty() {
+            return Err(CoreError::new(
+                "invalid_month_category_page",
+                "分类明细页超出范围",
+            ));
+        }
+        let has_more = recent_entries.len() > ENTRIES_PER_PAGE as usize;
+        recent_entries.truncate(ENTRIES_PER_PAGE as usize);
+        let net_expense_minor = report
+            .expense_categories_minor
+            .get(&category_id)
+            .cloned()
+            .unwrap_or_else(|| "0".into());
+        drop(rows);
+        drop(statement);
+        tx.commit().map_err(db_error)?;
+        Ok(MonthCategoryPage {
+            month,
+            category_id,
+            category_name,
+            net_expense_minor,
+            sequence,
+            page_index: index,
+            has_more,
+            recent_entries,
         })
     }
 

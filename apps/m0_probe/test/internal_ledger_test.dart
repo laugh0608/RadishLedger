@@ -1220,9 +1220,9 @@ void main() {
       final summary = parse();
       expect(summary.hasActivity, isTrue);
       expect(summary.categories, [
-        (name: '餐饮', minor: '500'),
-        (name: '交通', minor: '0'),
-        (name: '购物', minor: '-500'),
+        (id: 'b', name: '餐饮', minor: '500'),
+        (id: 'c', name: '交通', minor: '0'),
+        (id: 'a', name: '购物', minor: '-500'),
       ]);
       payload['refundMinor'] = 5.0;
       expect(parse, throwsA(_failed('invalid_response')));
@@ -1334,6 +1334,15 @@ void main() {
       expect(find.text('净支出 ¥10.00'), findsOneWidget);
       expect(find.text('合成餐饮 · ¥10.00'), findsOneWidget);
       expect(find.text('结余 -¥10.00'), findsOneWidget);
+      await tap('合成餐饮 · ¥10.00');
+      expect(find.text('2026-01 · 合成餐饮'), findsOneWidget);
+      await submit('读取分类明细', _password, '2026-01 · 合成餐饮 · 第 1 页');
+      expect(
+        find.text('2026-01-31 · 支出 · ¥10.00\n合成现金 · 合成餐饮'),
+        findsOneWidget,
+      );
+      await tap('返回月汇总');
+      expect(find.text('2026-01 月汇总'), findsOneWidget);
       await tap('下个月');
       await tap('取消查询');
       expect(find.text('2026-01 月汇总'), findsOneWidget);
