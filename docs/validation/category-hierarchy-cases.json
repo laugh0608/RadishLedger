@@ -1,0 +1,144 @@
+{
+  "fixtureVersion": 1,
+  "dataOrigin": "synthetic",
+  "currency": "CNY",
+  "minorUnitScale": 2,
+  "scope": "R04-category-hierarchy",
+  "cases": [
+    {
+      "id": "H01",
+      "name": "父子分类直接记账与显式子树汇总",
+      "accounts": {"cash": "cash"},
+      "categories": {
+        "food": {"kind": "expense", "parentId": null},
+        "dining": {"kind": "expense", "parentId": "food"},
+        "grocery": {"kind": "expense", "parentId": "food"}
+      },
+      "openingEvents": [{"eventId": "open-cash", "revisionId": "open-cash-v1", "accountId": "cash", "deltaMinor": "10000", "businessDate": "2026-01-01"}],
+      "steps": [
+        {"id": "parent-expense", "action": "record", "eventId": "parent-expense", "revisionId": "parent-expense-v1", "type": "expense", "amountMinor": "1000", "accountId": "cash", "categoryId": "food", "businessDate": "2026-01-05"},
+        {"id": "child-expense", "action": "record", "eventId": "child-expense", "revisionId": "child-expense-v1", "type": "expense", "amountMinor": "2000", "accountId": "cash", "categoryId": "dining", "businessDate": "2026-01-06"},
+        {"id": "child-refund", "action": "record", "eventId": "child-refund", "revisionId": "child-refund-v1", "type": "refund", "amountMinor": "500", "accountId": "cash", "categoryId": "dining", "businessDate": "2026-01-07"}
+      ],
+      "expected": {
+        "balancesMinor": {"cash": "7500"},
+        "monthlyReports": {"2026-01": {"expenseCategoriesMinor": {"food": "1000", "dining": "1500", "grocery": "0"}, "subtreeNetExpenseMinor": {"food": "2500"}}},
+        "categoryReferences": {"food": {"parentId": null}, "dining": {"parentId": "food"}, "grocery": {"parentId": "food"}}
+      }
+    },
+    {
+      "id": "H02",
+      "name": "分类关系非法输入保持原子不变",
+      "categories": {
+        "expense": {"kind": "expense", "parentId": null},
+        "income": {"kind": "income", "parentId": null},
+        "child": {"kind": "expense", "parentId": "expense"}
+      },
+      "invalidOperations": [
+        {"id": "self-parent", "operation": "create", "categoryId": "self", "parentId": "self", "failureClass": "self_reference"},
+        {"id": "missing-parent", "operation": "create", "categoryId": "orphan", "parentId": "missing", "failureClass": "missing_parent"},
+        {"id": "cross-kind", "operation": "create", "categoryId": "income-child", "kind": "income", "parentId": "expense", "failureClass": "category_type_mismatch"},
+        {"id": "third-level", "operation": "create", "categoryId": "grandchild", "kind": "expense", "parentId": "child", "failureClass": "category_depth"},
+        {"id": "cycle", "operation": "changeParent", "categoryId": "expense", "parentId": "child", "failureClass": "category_cycle"}
+      ],
+      "expected": {"sequenceUnchanged": true, "outboxUnchanged": true, "categorySetUnchanged": true}
+    },
+    {
+      "id": "H03",
+      "name": "父子归档与重新启用顺序",
+      "categories": {
+        "parent": {"kind": "expense", "parentId": null},
+        "child": {"kind": "expense", "parentId": "parent"}
+      },
+      "steps": [
+        {"id": "archive-parent-first", "action": "archive", "categoryId": "parent", "expectedFailureClass": "active_children"},
+        {"id": "archive-child", "action": "archive", "categoryId": "child"},
+        {"id": "archive-parent", "action": "archive", "categoryId": "parent"},
+        {"id": "reactivate-parent", "action": "reactivate", "categoryId": "parent"},
+        {"id": "reactivate-child", "action": "reactivate", "categoryId": "child"}
+      ],
+      "expected": {"archivedCategoryIdsAfterStep3": ["child", "parent"], "archivedCategoryIdsAfterStep5": [], "historyReferencesPreserved": true}
+    },
+    {
+      "id": "H04",
+      "name": "改名、同名分类与父引用回执",
+      "categories": {
+        "parent": {"kind": "expense", "parentId": null},
+        "dining": {"kind": "expense", "parentId": "parent"},
+        "grocery": {"kind": "expense", "parentId": "parent"}
+      },
+      "steps": [
+        {"id": "rename-parent", "action": "rename", "categoryId": "parent", "name": "生活支出"},
+        {"id": "rename-dining", "action": "rename", "categoryId": "dining", "name": "日常"},
+        {"id": "rename-grocery-same", "action": "rename", "categoryId": "grocery", "name": "日常"}
+      ],
+      "expected": {"idsUnchanged": true, "parentIdsUnchanged": true, "sameNamesRemainSeparate": true, "receiptIncludesParentId": true, "monthlyAmountsUnchanged": true}
+    },
+    {
+      "id": "H05",
+      "name": "R05 精确分类与显式子树读取",
+      "categories": {
+        "parent": {"kind": "expense", "parentId": null},
+        "child": {"kind": "expense", "parentId": "parent"}
+      },
+      "entries": [
+        {"eventId": "parent-entry", "type": "expense", "amountMinor": "1000", "categoryId": "parent", "businessDate": "2026-02-01"},
+        {"eventId": "child-entry", "type": "expense", "amountMinor": "2000", "categoryId": "child", "businessDate": "2026-02-02"}
+      ],
+      "queries": [
+        {"scope": "exact", "categoryId": "parent", "expectedEntryIds": ["parent-entry"], "expectedNetExpenseMinor": "1000"},
+        {"scope": "exact", "categoryId": "child", "expectedEntryIds": ["child-entry"], "expectedNetExpenseMinor": "2000"},
+        {"scope": "subtree", "categoryId": "parent", "expectedEntryIds": ["parent-entry", "child-entry"], "expectedNetExpenseMinor": "3000"}
+      ],
+      "expected": {"sameSequenceRequired": true, "exactAndSubtreeMustNotBeConfused": true}
+    },
+    {
+      "id": "H06",
+      "name": "A02 与 A08 的父子分类组合",
+      "categories": {
+        "parent": {"kind": "expense", "parentId": null},
+        "shopping": {"kind": "expense", "parentId": "parent"}
+      },
+      "steps": [
+        {"id": "expense", "action": "record", "eventId": "expense", "revisionId": "expense-v1", "type": "expense", "amountMinor": "12000", "categoryId": "shopping", "businessDate": "2026-01-31"},
+        {"id": "refund", "action": "record", "eventId": "refund", "revisionId": "refund-v1", "type": "refund", "amountMinor": "15000", "categoryId": "shopping", "businessDate": "2026-02-02"},
+        {"id": "move-expense", "action": "revise", "eventId": "expense", "revisionId": "expense-v2", "previousRevisionId": "expense-v1", "businessDate": "2026-02-03"}
+      ],
+      "expected": {"categoryIdPreserved": "shopping", "parentIdDoesNotChangeEventIdentity": true, "refundMonthAndMovedExpenseMonthRemainDistinct": true}
+    },
+    {
+      "id": "H07",
+      "name": "旧 schema 迁移为根分类",
+      "sourceSchemas": [1, 2, 3],
+      "categories": {"legacy": {"kind": "expense", "parentId": null}},
+      "steps": [{"id": "upgrade", "action": "upgradeCategoryHierarchy", "targetSchema": 4}],
+      "expected": {"allLegacyParentIds": {"legacy": null}, "balancesUnchanged": true, "entriesUnchanged": true, "csvHistoryUnchanged": true, "oldReceiptStillExplains": true}
+    },
+    {
+      "id": "H08",
+      "name": "归档与空目标恢复保留父子关系",
+      "categories": {
+        "parent": {"kind": "expense", "parentId": null},
+        "child": {"kind": "expense", "parentId": "parent"}
+      },
+      "steps": [
+        {"id": "archive", "action": "sealArchive", "sourceSchema": 4},
+        {"id": "restore", "action": "restoreBlankTarget"},
+        {"id": "invalid-missing-parent", "action": "restoreInvalidArchive", "failureClass": "missing_parent"},
+        {"id": "invalid-cycle", "action": "restoreInvalidArchive", "failureClass": "category_cycle"}
+      ],
+      "expected": {"restoredParentIds": {"parent": null, "child": "parent"}, "invalidArchivesRejectedAfterAuthentication": true, "sourceFactsPreserved": true}
+    },
+    {
+      "id": "H09",
+      "name": "父子变更提交中断与重放",
+      "categories": {"parent": {"kind": "expense", "parentId": null}, "child": {"kind": "expense", "parentId": "parent"}},
+      "operations": [
+        {"id": "rename-parent", "action": "rename", "categoryId": "parent", "name": "新父类"},
+        {"id": "archive-child", "action": "archive", "categoryId": "child"}
+      ],
+      "interruptPoints": ["beforeCommit", "afterCommit"],
+      "expected": {"afterBeforeCommit": "old-or-no-change", "afterAfterCommit": "new-complete-state", "replayReturnsOriginalReceipt": true, "noHalfTree": true}
+    }
+  ]
+}
