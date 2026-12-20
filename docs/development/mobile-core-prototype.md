@@ -793,7 +793,7 @@ CSV 字节与映射走现有薄桥接的有界内存通道，逐项校验文件�
 
 `delete` 保留删除修订。已有删除记录时，`book.deletedTransfers` 单独提供第一页。后续页用 `readEntries` 携带 `deleted_transfers=true` 及原序号，每页最多 20 笔，`deleted` 区分列表。行内容取自同一交易的删除前身，`revisionId` 仍是当前删除修订。`restore` 只接受该删除修订作为前置，核心读取其直接前身并创建新修订，调用方不能替换恢复内容。已选恢复账簿不开放这组操作。未增加 schema 或修改归档版本。
 
-**删除来源。** [当前实现](../../crates/ledger-core/src/store_local.rs)的 `DeletedTransfers` 按删除前身的转账类型筛选，`deleted_event` 在转账分支也不检查 `csv_undo_rows`。[收支与退款](#823-普通账簿已删除收支的显式恢复)的手动删除限制仅适用于 `DeletedEntries` 和 `restoreEntry`。A04 的确认恢复已验，CSV 撤销产生的转账删除另见[交叉验证范围](../validation/portability-cases.md#532-android-普通账簿撤销批次与独立恢复)。
+**删除来源。** `DeletedTransfers` 和转账 `restore` 与[收支和退款](#823-普通账簿已删除收支的显式恢复)共用手动删除资格。删除修订须有本机 outbox 记录，布局 3 排除 `csv_undo_rows` 登记的删除修订。CSV-A 第 5 条还款的宿主对照确认，批次撤销的转账不进入已删除列表，直接恢复请求也会拒绝；同为导入但后来手动删除的转账仍可恢复。Android release 交叉页面仍待验收。[交叉验证范围](../validation/portability-cases.md#532-android-普通账簿撤销批次与独立恢复)
 
 宿主按 [A04](../validation/accounting-cases.md#2-案例索引) 检查四次重开、旧确认、候选、同账户与重放。子进程在每次提交前后分别强杀，核对保存回执及两侧余额。API 35 arm64 / 16 KiB 内部 release 从两笔合成期初开始手动录入、编辑、取消删除、删除、强停重开、取消恢复和恢复，再次强停后核对单笔流水与空收支月报。设备导出的归档在宿主独立暂存复核同一交易的四次连续修订、保留的删除和最终选择。[验收记录](../devlogs/2026-12.md#2026-12-14-撤销归档空目标恢复与普通账簿交易)
 
