@@ -679,7 +679,9 @@ Android 模拟器正常 release 从空槽创建账簿并确认恢复材料后，
 
 薄桥接动作 `readMonth` 携带原账簿与设备身份、月份和概览所见 `sequence`。Rust 在只读事务中核对序号，从所选修订读取该业务月份的既有领域投影，同时读取支出分类的名称，包括已归档分类。若事实已变化，页面提示重新解锁。查询不登记保存回执。当前实现复用整库所选修订的投影，大账簿的查询耗时尚未实测。
 
-[Rust 月报](../../crates/ledger-core/src/store_local.rs)以相同的分类 ID 为键返回 `categoryNames` 和 `expenseCategoriesMinor`。[Flutter 月报模型](../../apps/m0_probe/lib/src/monthly_summary.dart)校验月份和序号，按 ID 配对后保留分类身份、名称与金额。普通账簿分类行可通过薄桥接的 `readMonthCategory` 读取同月支出和退款明细，Rust 在同一只读事务中核对序号并先按分类 ID 过滤再分页。明细页继续核对名称、整月净额和逐笔引用，名称和排序位置不作为查询身份。该宿主切片已完成，Android release 进入、翻页、取消与重开仍按[分类明细设计](../design/mobile-experience.md#135-普通账簿月报支出分类明细)另行验收。
+[Rust 月报](../../crates/ledger-core/src/store_local.rs)以相同的分类 ID 为键返回 `categoryNames` 和 `expenseCategoriesMinor`。[Flutter 月报模型](../../apps/m0_probe/lib/src/monthly_summary.dart)校验月份和序号，按 ID 配对后保留分类身份、名称与金额。普通账簿分类行可通过薄桥接的 `readMonthCategory` 读取同月支出和退款明细，Rust 在同一只读事务中核对序号并先按分类 ID 过滤再分页。明细页继续核对名称、整月净额和逐笔引用，名称和排序位置不作为查询身份。
+
+新增 [R05 Android 设备入口](../../apps/m0_probe/integration_test/monthly_category_test.dart) 使用独占合成账簿写入 21 笔支出和 1 笔退款，覆盖进入分类明细、第 1 / 2 页、取消翻页、返回月报、错口令和重新打开。`flutter drive --profile --driver=test_driver/monthly_category_test.dart --target=integration_test/monthly_category_test.dart --device-id=DEVICE_ID` 在隔离模拟器通过，并在忽略的 `local-evidence/m0-c/r05-android/` 保存两张页面截图。当前 release APK `5b3bc2454a5753e080421c35510d78599bc2b081a2e44c3dfec78411d49685c3` 已构建并安装验证；当前 Flutter 的 `flutter drive` 拒绝 `--release`，profile 结果不能替代 release 页面运行，正常 release 的手动键盘、后台和新 PID 证据仍单独记录。该切片不扩展组合筛选、明细编辑、两级分类或已选恢复账簿。[分类明细设计](../design/mobile-experience.md#135-普通账簿月报支出分类明细)的账户筛选仍未接入。
 
 金额以规范的整数分字符串传给 Flutter。页面显示收入、净支出、结余，以及毛支出和退款。分类按当月支出减退款后的金额降序显示，保留负数和零。期初、转账和调整不计入日常收支。仅当本月收入、毛支出和退款都为零时显示空月提示。错口令和无效月份可在查询页改正重试。[验收记录](../devlogs/2026-11.md#2026-11-24-业务月份收支汇总)
 
