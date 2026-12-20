@@ -524,6 +524,16 @@ pub(crate) fn verify_segments(
             return Err(corrupt());
         }
     }
+    if facts
+        .categories
+        .iter()
+        .any(|reference| reference.parent_id.is_some())
+        && current.source_schema.unwrap_or(4) < 4
+    {
+        return Err(corrupt());
+    }
+    crate::logical_snapshot::validate_category_hierarchy(facts.categories)
+        .map_err(|_| corrupt())?;
     let mut event_ids = BTreeSet::new();
     let mut roots = BTreeSet::new();
     for revision in facts.revisions {

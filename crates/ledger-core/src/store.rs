@@ -92,6 +92,16 @@ const LEDGER_SCHEMA: &str = "
     CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id = 1), sequence INTEGER NOT NULL CHECK(typeof(sequence)='integer' AND sequence >= 0));
     INSERT INTO metadata VALUES (1, 0);";
 
+const LEDGER_SCHEMA_V4: &str = "
+    CREATE TABLE accounts (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE categories (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0, parent_id TEXT);
+    CREATE TABLE revisions (id TEXT PRIMARY KEY, event_id TEXT NOT NULL, predecessor TEXT, payload TEXT);
+    CREATE TABLE selected (event_id TEXT PRIMARY KEY, revision_id TEXT NOT NULL REFERENCES revisions(id));
+    CREATE TABLE outbox (operation_id TEXT PRIMARY KEY, intent TEXT NOT NULL, revision_id TEXT NOT NULL REFERENCES revisions(id));
+    CREATE TABLE candidates (revision_id TEXT PRIMARY KEY REFERENCES revisions(id), event_id TEXT NOT NULL);
+    CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK(id = 1), sequence INTEGER NOT NULL CHECK(typeof(sequence)='integer' AND sequence >= 0));
+    INSERT INTO metadata VALUES (1, 0);";
+
 const BOOTSTRAP_SCHEMA: &str = "CREATE TABLE bootstrap_identity (id INTEGER PRIMARY KEY CHECK(id=1), vault TEXT NOT NULL, device TEXT NOT NULL); CREATE TABLE bootstrap_fixture (id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL);";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,9 +189,10 @@ impl Store {
         }
         let store = Self::connect(path, key, readonly)?;
         let version = store.schema_version()?;
-        if !matches!(version, 1..=3) {
+        if !matches!(version, 1..=4) {
             return Err(CoreError::new("unsupported_schema", "实验账库版本不兼容"));
         }
+        validate_category_layout(&store.connection, version)?;
         Ok(store)
     }
 
@@ -280,7 +291,7 @@ impl Store {
         let version: i64 = tx
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(db_error)?;
-        if matches!(version, 2 | 3) {
+        if matches!(version, 2..=4) {
             tables.extend([
                 ("csv_context", "id"),
                 ("csv_tasks", "id"),
@@ -289,7 +300,7 @@ impl Store {
                 ("csv_batches", "task_id,first_record"),
             ]);
         }
-        if version == 3 {
+        if matches!(version, 3 | 4) {
             tables.extend([
                 ("csv_undo_tasks", "id"),
                 ("csv_undo_rows", "undo_id,ordinal"),
@@ -432,7 +443,53 @@ impl Store {
     }
 
     pub fn add_category(&mut self, id: &str, kind: &str, name: &str) -> Result<()> {
-        insert_category(&self.connection, id, kind, name)
+        insert_category(&self.connection, id, kind, name, None)
+    }
+
+    pub fn add_category_with_parent(
+        &mut self,
+        id: &str,
+        kind: &str,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<()> {
+        insert_category(&self.connection, id, kind, name, parent_id)
+    }
+
+    /// 显式把普通 schema 1、2 或 3 账簿迁移到 schema 4。
+    ///
+    /// 由调用方选择迁移时机，打开旧账簿不会隐式改变其布局。
+    pub fn upgrade_category_schema(&mut self) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let version: i64 = tx
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(db_error)?;
+        match version {
+            1 => {
+                csv_store::install_csv_schema(&tx)?;
+                tx.execute_batch(csv_undo_store::UNDO_SCHEMA)
+                    .map_err(db_error)?;
+            }
+            2 => tx
+                .execute_batch(csv_undo_store::UNDO_SCHEMA)
+                .map_err(db_error)?,
+            3 => {}
+            4 => return Ok(()),
+            _ => {
+                return Err(CoreError::new(
+                    "unsupported_schema",
+                    "仅支持普通账簿从 schema 1、2 或 3 升级到 4",
+                ));
+            }
+        }
+        tx.execute_batch("ALTER TABLE categories ADD COLUMN parent_id TEXT;")
+            .map_err(db_error)?;
+        tx.pragma_update(None, "user_version", 4)
+            .map_err(db_error)?;
+        tx.commit().map_err(db_error)
     }
 
     pub fn sequence(&self) -> Result<i64> {
@@ -622,18 +679,108 @@ fn insert_account(connection: &Connection, id: &str, kind: &str, name: &str) -> 
     Ok(())
 }
 
-fn insert_category(connection: &Connection, id: &str, kind: &str, name: &str) -> Result<()> {
+fn insert_category(
+    connection: &Connection,
+    id: &str,
+    kind: &str,
+    name: &str,
+    parent_id: Option<&str>,
+) -> Result<()> {
     valid_id(id)?;
     if !matches!(kind, "income" | "expense") || name.len() > 256 {
         return Err(CoreError::new("invalid_category", "分类类型或名称无效"));
     }
-    connection
-        .execute(
-            "INSERT INTO categories(id,kind,name) VALUES (?1,?2,?3)",
-            params![id, kind, name],
-        )
-        .map_err(db_error)?;
+    validate_category_parent(connection, id, kind, parent_id)?;
+    let sql = if supports_category_parent(connection)? {
+        "INSERT INTO categories(id,kind,name,parent_id) VALUES (?1,?2,?3,?4)"
+    } else if parent_id.is_none() {
+        "INSERT INTO categories(id,kind,name) VALUES (?1,?2,?3)"
+    } else {
+        return Err(CoreError::new(
+            "unsupported_schema",
+            "当前账簿未升级到两级分类 schema",
+        ));
+    };
+    if supports_category_parent(connection)? {
+        connection
+            .execute(sql, params![id, kind, name, parent_id])
+            .map_err(db_error)?;
+    } else {
+        connection
+            .execute(sql, params![id, kind, name])
+            .map_err(db_error)?;
+    }
     Ok(())
+}
+
+fn supports_category_parent(connection: &Connection) -> Result<bool> {
+    connection
+        .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+        .map(|version| version == 4)
+        .map_err(db_error)
+}
+
+fn validate_category_parent(
+    connection: &Connection,
+    id: &str,
+    kind: &str,
+    parent_id: Option<&str>,
+) -> Result<()> {
+    let Some(parent_id) = parent_id else {
+        return Ok(());
+    };
+    if !supports_category_parent(connection)? {
+        return Err(CoreError::new(
+            "unsupported_schema",
+            "当前账簿未升级到两级分类 schema",
+        ));
+    }
+    valid_id(parent_id)?;
+    if id == parent_id {
+        return Err(CoreError::new("category_cycle", "分类不能引用自身"));
+    }
+    let parent: Option<(String, Option<String>)> = connection
+        .query_row(
+            "SELECT kind,parent_id FROM categories WHERE id=?1",
+            [parent_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(db_error)?;
+    let (parent_kind, parent_parent) =
+        parent.ok_or_else(|| CoreError::new("missing_category_parent", "分类父级不存在"))?;
+    if parent_kind != kind {
+        return Err(CoreError::new(
+            "category_type_mismatch",
+            "分类父子类型不匹配",
+        ));
+    }
+    if parent_parent.is_some() {
+        return Err(CoreError::new("category_depth", "分类最多支持两级"));
+    }
+    Ok(())
+}
+
+fn validate_category_layout(connection: &Connection, version: i64) -> Result<()> {
+    if version != 4 {
+        return Ok(());
+    }
+    let categories = connection
+        .prepare("SELECT id,kind,name,archived,parent_id FROM categories ORDER BY id")
+        .map_err(db_error)?
+        .query_map([], |row| {
+            Ok(crate::logical_snapshot::Reference {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                name: row.get(2)?,
+                archived: row.get(3)?,
+                parent_id: row.get(4)?,
+            })
+        })
+        .map_err(db_error)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(db_error)?;
+    crate::logical_snapshot::validate_category_hierarchy(&categories)
 }
 
 fn read_sequence(connection: &Connection) -> Result<i64> {
@@ -774,7 +921,7 @@ fn validate_note_schema(tx: &Transaction<'_>, event: &Event) -> Result<()> {
     let version: i64 = tx
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(db_error)?;
-    let supports_notes = matches!(version, 2 | 3);
+    let supports_notes = matches!(version, 2..=4);
     let supports_notes = supports_notes || snapshot_store::materialized::supports_version(version);
     if !event.note.is_empty() && !supports_notes {
         return Err(CoreError::new(

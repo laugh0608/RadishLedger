@@ -33,7 +33,7 @@ fn target(connection: &Connection) -> Result<String> {
     if version == snapshot_store::materialized::SELECTED_CSV_VERSION {
         return snapshot_store::materialized::selected_csv_target(connection);
     }
-    if !matches!(version, 2 | 3) {
+    if !matches!(version, 2..=4) {
         return Err(CoreError::new(
             "unsupported_schema",
             "持久导入需要 v2 或 v3 实验库，原库未升级",
@@ -204,7 +204,7 @@ pub(super) fn install_csv_tasks(tx: &Transaction<'_>) -> Result<String> {
     Ok(id)
 }
 
-fn install_csv_schema(tx: &Transaction<'_>) -> Result<String> {
+pub(super) fn install_csv_schema(tx: &Transaction<'_>) -> Result<String> {
     let id = install_csv_tasks(tx)?;
     tx.execute_batch(SOURCE_SCHEMA).map_err(db_error)?;
     tx.pragma_update(None, "user_version", 2)

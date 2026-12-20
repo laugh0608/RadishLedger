@@ -1,13 +1,13 @@
 # 当前状态
 
-更新于 2026-12-20。项目处于 M0 风险验证，按 [ADR 0004](../adr/0004-internal-development-and-platform-exits.md) 接续受限的 Android 本地记账开发。本轮已完成 R05 月报支出分类明细的 Rust 查询、薄桥接与 Flutter 只读流程，宿主（Rust 167 通过 / 7 既有忽略，Flutter 59 通过）、profile 案例入口（A02/A06/A08 与分页，6 张合成截图）及 release APK 脚本化核对（直接安装 + ADB/UIAutomator，3 张合成截图；`flutter drive` 不支持 release）均通过。从[能力专题地图](../topics.md#近期任务的读取链)定位接续工作、原案例与验收来源。
+更新于 2026-12-20。项目处于 M0 风险验证，按 [ADR 0004](../adr/0004-internal-development-and-platform-exits.md) 接续受限的 Android 本地记账开发。本轮已完成 R05 月报支出分类明细的 Rust 查询、薄桥接与 Flutter 只读流程，宿主（Rust 177 通过 / 7 既有忽略，Flutter 59 通过）、profile 案例入口（A02/A06/A08 与分页，6 张合成截图）及 release APK 脚本化核对（直接安装 + ADB/UIAutomator，3 张合成截图；`flutter drive` 不支持 release）均通过。从[能力专题地图](../topics.md#近期任务的读取链)定位接续工作、原案例与验收来源。
 
 ## 下一顺位与待冻结
 
 ### 接下来的事项
 
 1. **补齐 R05 与案例真机边界**：继续核对 [A02、A06、A08](../validation/accounting-cases.md#2-案例索引) 的 Android internal release 边界，待真机条件具备后补齐真实人工键盘、真机 release、系统认证与文件保护证据。本轮不扩展到组合筛选、明细编辑或已选恢复账簿。
-2. **两级分类 schema 与案例设计（R04）**：已建立[前置评审清单](../design/category-hierarchy-review.md)、[schema 草案](../design/category-hierarchy-schema.md)和[H01–H09 合成案例](../validation/category-hierarchy-cases.md)。下一步先对草案执行 Rust 领域 / 存储定向实现，保留旧 schema `1`、`2`、`3` 的父引用为空，并在 H07–H09 通过前不扩展 Flutter 或 CSV 新字段。
+2. **两级分类 Rust schema 与案例（R04）**：已完成 `user_version=4` 的显式迁移、`parent_id` 关系校验、逻辑快照 / 恢复暂存字段和 H01–H09 宿主定向测试。旧 schema `1`、`2`、`3` 迁移后父引用为空，Flutter、CSV 新字段和子树查询 API 仍后置，下一步先做代码审阅与必要的 Flutter 只读适配。
 3. **转账删除来源对照已收口**：普通版本 3 的 CSV-A 第 5 条还款在批次撤销后不进入 `deletedTransfers`（返回 `stale_revision`），手动删除的 CSV 转账仍可恢复；隔离 Android internal release 已验证，仍不等同真人键盘、真机或系统文件保护验收。
 4. **分期真机与阶段出口**：当前仅有模拟器，API 24 与 iOS 15 仍为编译候选。M1 正式退出须完整本地功能、CSV/独立归档及 Android 真机 release、认证/密钥恢复、文件保护、生命周期、KDF/资源与持久化；iOS 真机风险在 M2 双端准入前关闭。E15 细节及分层出口见[可迁移性](../data-portability.md#9-冻结条件与实现顺序)。
 5. **后置与停止扩张**：完整 D-CLIENT/ENVELOPE/RECOVERY、Go 服务、官方/自部署端点、跨服务迁移/删除控制/运维恢复、CSV 新建引用/复杂关联/扩展格式、iOS 完整页面与无设备窗口的新测试控制器均后置。每轮完成单个本地用户动作及其失败/恢复后收口，不用更多宿主实验替代设备证据。
@@ -24,7 +24,7 @@
 
 ## 当前结论
 
-项目处于 M0 移动核心与加密恢复验证，尚未满足 M0-B / M0-C 正式退出条件。已有 Flutter 合成验证 App、同一 Rust 领域 / SQLCipher 核心，以及薄 C ABI / Dart FFI 与 flutter_rust_bridge 两种候选；尚无正式用户账簿、同步服务、可交付备份 / 迁移流程或公开发行，实验 schema、ABI、依赖与工具链候选均未冻结为生产契约。
+项目处于 M0 移动核心与加密恢复验证，尚未满足 M0-B / M0-C 正式退出条件。已有 Flutter 合成验证 App、同一 Rust 领域 / SQLCipher 核心，以及薄 C ABI / Dart FFI 与 flutter_rust_bridge 两种候选；R04 `schema 4` 仅作为受限内部实验布局完成宿主实现和 H01–H09 验证，尚无正式用户账簿、同步服务、可交付备份 / 迁移流程或公开发行，实验 ABI、依赖与工具链候选仍未冻结为生产契约。
 
 SQLCipher 链与原生依赖修补已收口：当前使用 rusqlite 0.41.0 / libsqlite3-sys 0.39.1 / sqlcipher-src 419.0.6（SQLCipher 4.19.0 / SQLite 3.53.4）；非 Apple 目标正式采用 OpenSSL 4.0.3、openssl-sys 最小版本约束补丁及完整 openssl-src 源包一处 SVE 前置修复，Apple 保持 CommonCrypto。133 项 Cargo 锁定依赖 OSV 查询无命中。两端真机 release、系统认证、硬件保护、生命周期、iOS 实际文件保护、真实 IO 故障与掉电仍有缺口；按 ADR 0004 不再整体阻塞合成数据下的内部开发准入，无真机时最多完成内部交付。
 

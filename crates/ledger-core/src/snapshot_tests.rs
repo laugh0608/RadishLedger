@@ -769,7 +769,7 @@ fn broken_import_source_progress_undo_or_unknown_intent_is_not_silently_omitted(
 #[test]
 fn unsupported_schema_or_undeclared_table_stops_without_rebuilding() {
     for sql in [
-        "PRAGMA user_version=4",
+        "PRAGMA user_version=5",
         "CREATE TABLE undeclared_business (id TEXT)",
         "ALTER TABLE revisions ADD COLUMN undeclared_fact TEXT",
     ] {

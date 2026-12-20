@@ -67,7 +67,7 @@ pub(super) fn snapshot(connection: &Connection) -> Result<(Snapshot, BTreeMap<St
 }
 
 fn supported(tx: &Connection) -> Result<()> {
-    if !matches!(book_version(tx)?, 1..=3) {
+    if !matches!(book_version(tx)?, 1..=4) {
         return Err(CoreError::new(
             "invalid_entry_kind",
             "修改期初仅支持普通账簿",

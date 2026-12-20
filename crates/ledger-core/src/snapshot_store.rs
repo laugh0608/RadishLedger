@@ -131,7 +131,7 @@ fn check_tables(connection: &Connection, version: i64, cancel: &AtomicBool) -> R
         "candidates",
         "metadata",
     ]);
-    if version >= 2 {
+    if matches!(version, 2..=4) {
         required.extend([
             "csv_context",
             "csv_tasks",
@@ -140,7 +140,7 @@ fn check_tables(connection: &Connection, version: i64, cancel: &AtomicBool) -> R
             "csv_batches",
         ]);
     }
-    if version == 3 {
+    if matches!(version, 3 | 4) {
         required.extend(["csv_undo_tasks", "csv_undo_rows", "csv_undo_batches"]);
     }
     let mut statement = connection
@@ -172,7 +172,16 @@ fn check_tables(connection: &Connection, version: i64, cancel: &AtomicBool) -> R
 fn check_columns(connection: &Connection, table: &str, cancel: &AtomicBool) -> Result<()> {
     // 只对上方固定声明的业务表检查布局；input 列存在但不读取其文件副本。
     let columns = match table {
-        "accounts" | "categories" => "id,kind,name,archived",
+        "accounts" => "id,kind,name,archived",
+        "categories"
+            if connection
+                .pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))
+                .map_err(db_error)?
+                == 4 =>
+        {
+            "id,kind,name,archived,parent_id"
+        }
+        "categories" => "id,kind,name,archived",
         "revisions" => "id,event_id,predecessor,payload",
         "selected" => "event_id,revision_id",
         "outbox" => "operation_id,intent,revision_id",
@@ -224,6 +233,7 @@ fn references(
             kind: text(r, 1, b)?,
             name: text(r, 2, b)?,
             archived: boolean(r, 3, b)?,
+            parent_id: optional_text(r, 4, b)?,
         })
     })
 }
@@ -408,7 +418,7 @@ fn imports(
         undo_rows: Vec::new(),
         undo_batches: Vec::new(),
     };
-    if version == 3 {
+    if matches!(version, 3 | 4) {
         read_undos(connection, &mut history, budget)?;
     }
     Ok(history)
@@ -573,7 +583,7 @@ impl Store {
         let version: i64 = tx
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(db_error)?;
-        if !matches!(version, 1..=3) {
+        if !matches!(version, 1..=4) {
             return Err(CoreError::new(
                 "unsupported_snapshot_schema",
                 "逻辑快照不支持此实验 schema",
@@ -596,14 +606,19 @@ impl Store {
         observe(CapturePoint::Header)?;
         let accounts = references(
             tx,
-            "SELECT id,kind,name,archived FROM accounts ORDER BY id",
+            "SELECT id,kind,name,archived,NULL FROM accounts ORDER BY id",
             &mut budget,
         )?;
         let categories = references(
             tx,
-            "SELECT id,kind,name,archived FROM categories ORDER BY id",
+            if version >= 4 {
+                "SELECT id,kind,name,archived,parent_id FROM categories ORDER BY id"
+            } else {
+                "SELECT id,kind,name,archived,NULL FROM categories ORDER BY id"
+            },
             &mut budget,
         )?;
+        crate::logical_snapshot::validate_category_hierarchy(&categories).map_err(|_| corrupt())?;
         observe(CapturePoint::References)?;
         let revisions = revisions(tx, &mut budget)?;
         observe(CapturePoint::Revisions)?;
@@ -620,7 +635,7 @@ impl Store {
         observe(CapturePoint::Selections)?;
         let intent_history = intents(tx, &mut budget)?;
         observe(CapturePoint::Intents)?;
-        let imports = if version >= 2 {
+        let imports = if matches!(version, 2..=4) {
             Some(imports(tx, version, &mut budget)?)
         } else {
             None

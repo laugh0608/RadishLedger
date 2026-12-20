@@ -58,7 +58,8 @@ pub(crate) fn check_csv_archive(
     limits: ArchiveLimits,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    if let Captured::Csv(data) = read_capture(tx, &[], limits, cancel, |_| Ok(()))? {
+    let captured = read_capture(tx, &[], limits, cancel, |_| Ok(()))?;
+    if let Captured::Csv(data) = captured {
         data.encode(limits, cancel)?;
     }
     Ok(())

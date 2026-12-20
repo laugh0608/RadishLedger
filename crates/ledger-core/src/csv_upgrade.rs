@@ -26,11 +26,16 @@ fn layout_error() -> CoreError {
 
 fn check_layout(tx: &Transaction<'_>, version: i64) -> Result<()> {
     // 只接受当前建库入口实际产生的 DDL，包括约束。额外的索引、触发器和视图也须拒绝。
-    let mut expected: BTreeSet<_> = [LEDGER_SCHEMA, BOOTSTRAP_SCHEMA]
+    let ledger_schema = if version >= 4 {
+        LEDGER_SCHEMA_V4
+    } else {
+        LEDGER_SCHEMA
+    };
+    let mut expected: BTreeSet<_> = [ledger_schema, BOOTSTRAP_SCHEMA]
         .into_iter()
         .chain((version >= 2).then_some(TASK_SCHEMA))
         .chain((version >= 2).then_some(SOURCE_SCHEMA))
-        .chain((version == 3).then_some(UNDO_SCHEMA))
+        .chain((version >= 3).then_some(UNDO_SCHEMA))
         .flat_map(|schema| schema.split(';').map(str::trim))
         .filter(|sql| sql.starts_with("CREATE "))
         .collect();
@@ -67,7 +72,7 @@ impl Store {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(db_error)?;
         let id = match version {
-            2 | 3 => {
+            2..=4 => {
                 check_layout(&tx, version)?;
                 Some(target(&tx)?)
             }

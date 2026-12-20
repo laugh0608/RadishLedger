@@ -158,6 +158,40 @@ pub struct Reference {
     pub kind: String,
     pub name: String,
     pub archived: bool,
+    #[serde(rename = "parentId", default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+}
+
+pub(crate) fn validate_category_hierarchy(categories: &[Reference]) -> Result<()> {
+    use std::collections::BTreeMap;
+    let by_id: BTreeMap<&str, &Reference> = categories
+        .iter()
+        .map(|reference| (reference.id.as_str(), reference))
+        .collect();
+    if by_id.len() != categories.len() {
+        return Err(CoreError::new("invalid_category", "分类身份重复"));
+    }
+    for category in categories {
+        let Some(parent_id) = category.parent_id.as_deref() else {
+            continue;
+        };
+        if parent_id == category.id {
+            return Err(CoreError::new("category_cycle", "分类不能引用自身"));
+        }
+        let parent = by_id
+            .get(parent_id)
+            .ok_or_else(|| CoreError::new("missing_category_parent", "分类父级不存在"))?;
+        if parent.kind != category.kind {
+            return Err(CoreError::new(
+                "category_type_mismatch",
+                "分类父子类型不匹配",
+            ));
+        }
+        if parent.parent_id.is_some() {
+            return Err(CoreError::new("category_depth", "分类最多支持两级"));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]

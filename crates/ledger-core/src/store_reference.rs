@@ -16,8 +16,14 @@ impl ReferenceTarget {
     fn current(self, connection: &Connection, id: &str) -> Result<Option<Reference>> {
         valid_id(id)?;
         let sql = match self {
-            Self::Account => "SELECT kind,name,archived FROM accounts WHERE id=?1",
-            Self::Category => "SELECT kind,name,archived FROM categories WHERE id=?1",
+            Self::Account => "SELECT kind,name,archived,NULL FROM accounts WHERE id=?1",
+            Self::Category => {
+                if super::book_version(connection)? == 4 {
+                    "SELECT kind,name,archived,parent_id FROM categories WHERE id=?1"
+                } else {
+                    "SELECT kind,name,archived,NULL FROM categories WHERE id=?1"
+                }
+            }
         };
         connection
             .query_row(sql, [id], |row| {
@@ -26,6 +32,7 @@ impl ReferenceTarget {
                     kind: row.get(0)?,
                     name: row.get(1)?,
                     archived: row.get(2)?,
+                    parent_id: row.get(3)?,
                 })
             })
             .optional()
@@ -38,10 +45,18 @@ impl ReferenceTarget {
         id: &str,
         kind: &str,
         name: &str,
+        parent_id: Option<&str>,
     ) -> Result<bool> {
         match self.current(connection, id)? {
             None => Ok(false),
-            Some(prior) if !prior.archived && prior.kind == kind && prior.name == name => Ok(true),
+            Some(prior)
+                if !prior.archived
+                    && prior.kind == kind
+                    && prior.name == name
+                    && prior.parent_id.as_deref() == parent_id =>
+            {
+                Ok(true)
+            }
             Some(_) => Err(CoreError::new(
                 "operation_reused",
                 "引用身份已经用于其他意图",
@@ -50,6 +65,19 @@ impl ReferenceTarget {
     }
 
     fn set_archived(self, tx: &Transaction<'_>, id: &str, archived: bool) -> Result<()> {
+        if archived
+            && matches!(self, ReferenceTarget::Category)
+            && super::book_version(tx)? == 4
+            && tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM categories WHERE parent_id=?1 AND archived=0)",
+                    [id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(db_error)?
+        {
+            return Err(CoreError::new("active_children", "父分类仍有活动子分类"));
+        }
         let (sql, missing) = match self {
             Self::Account => (
                 "UPDATE accounts SET archived=?2 WHERE id=?1",
@@ -147,7 +175,7 @@ impl ReferenceTarget {
         mut original: Reference,
         change: ReferenceChange,
     ) -> Result<Reference> {
-        if !matches!(super::book_version(tx)?, 1..=3) {
+        if !matches!(super::book_version(tx)?, 1..=4) {
             return Err(CoreError::new(
                 "invalid_entry_kind",
                 "仅普通账簿可管理账户和分类",
@@ -161,6 +189,7 @@ impl ReferenceTarget {
         if current.kind != original.kind
             || current.name != original.name
             || current.archived != original.archived
+            || current.parent_id != original.parent_id
         {
             return Err(stale());
         }
@@ -185,6 +214,21 @@ impl ReferenceTarget {
                 if archived == original.archived {
                     return Err(unchanged());
                 }
+                if archived
+                    && matches!(self, ReferenceTarget::Category)
+                    && super::book_version(tx)? == 4
+                {
+                    let active_child: bool = tx
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM categories WHERE parent_id=?1 AND archived=0)",
+                            [&original.id],
+                            |row| row.get(0),
+                        )
+                        .map_err(db_error)?;
+                    if active_child {
+                        return Err(CoreError::new("active_children", "父分类仍有活动子分类"));
+                    }
+                }
                 self.set_archived(tx, &original.id, archived)?;
                 original.archived = archived;
             }
@@ -201,17 +245,18 @@ const CATEGORY_STATE: u8 = 2;
 
 impl ReferenceTarget {
     pub(super) fn list(self, connection: &Connection) -> Result<Vec<Reference>> {
-        super::references(
-            connection,
-            match self {
-                Self::Account => {
-                    "SELECT id,kind,name,archived FROM accounts ORDER BY name,id LIMIT 257"
-                }
-                Self::Category => {
-                    "SELECT id,kind,name,archived FROM categories ORDER BY name,id LIMIT 257"
-                }
-            },
-        )
+        let sql = match self {
+            Self::Account => {
+                "SELECT id,kind,name,archived,NULL FROM accounts ORDER BY name,id LIMIT 257"
+            }
+            Self::Category if super::book_version(connection)? == 4 => {
+                "SELECT id,kind,name,archived,parent_id FROM categories ORDER BY name,id LIMIT 257"
+            }
+            Self::Category => {
+                "SELECT id,kind,name,archived,NULL FROM categories ORDER BY name,id LIMIT 257"
+            }
+        };
+        super::references(connection, sql)
     }
 
     pub(super) fn from_receipt(tag: u8) -> Option<Self> {
@@ -231,6 +276,11 @@ impl ReferenceTarget {
         let mut digest = Sha256::new();
         digest.update(b"radishledger/m0c/v1/reference-state");
         digest.update([tag, u8::from(row.archived)]);
+        digest.update([u8::from(row.parent_id.is_some())]);
+        if let Some(parent_id) = &row.parent_id {
+            digest.update((parent_id.len() as u64).to_be_bytes());
+            digest.update(parent_id.as_bytes());
+        }
         for field in [&row.id, &row.kind, &row.name] {
             digest.update((field.len() as u64).to_be_bytes());
             digest.update(field.as_bytes());
@@ -242,7 +292,7 @@ impl ReferenceTarget {
     }
 
     pub(super) fn committed(self, connection: &Connection, receipt: &[u8; 32]) -> Result<bool> {
-        if !matches!(super::book_version(connection)?, 1..=3) {
+        if !matches!(super::book_version(connection)?, 1..=4) {
             return Err(CoreError::new(
                 "invalid_save_receipt",
                 "此账簿不支持引用变更回执",

@@ -85,6 +85,8 @@ pub enum LedgerCommand {
         id: String,
         category_kind: String,
         name: String,
+        #[serde(default)]
+        parent_id: Option<String>,
     },
     Entry {
         direction: Direction,
@@ -264,7 +266,7 @@ fn book_version(connection: &Connection) -> Result<i64> {
 fn manual_deletion(version: i64) -> Result<&'static str> {
     match version {
         1 | 2 => Ok("cur.id IN (SELECT revision_id FROM outbox)"),
-        3 => {
+        3 | 4 => {
             Ok("cur.id IN (SELECT revision_id FROM outbox)
                  AND cur.id NOT IN (SELECT json_extract(intent,'$.revisionId') FROM csv_undo_rows)")
         }
@@ -285,6 +287,7 @@ fn references(connection: &Connection, sql: &str) -> Result<Vec<Reference>> {
                 kind: row.get(1)?,
                 name: row.get(2)?,
                 archived: row.get(3)?,
+                parent_id: row.get(4)?,
             })
         })
         .map_err(db_error)?
@@ -316,7 +319,7 @@ pub(crate) struct CsvReferences {
 fn read_book(connection: &Connection) -> Result<BookView> {
     let (accounts, categories) = read_references(connection)?;
     let version = book_version(connection)?;
-    let ordinary = matches!(version, 1..=3);
+    let ordinary = matches!(version, 1..=4);
     let (balances_minor, openings) = if ordinary {
         let (snapshot, openings) = opening::snapshot(connection)?;
         (snapshot.projection.balances_minor, openings)
@@ -371,12 +374,12 @@ fn read_entries(
     // 回收站按当前删除修订定位同一事件的直接前身，返回的 revisionId 始终是当前所选版本。
     let deleted = list != EntryList::Active;
     let filter = match list {
-        EntryList::Active if matches!(version, 1..=3) => {
+        EntryList::Active if matches!(version, 1..=4) => {
             "json_extract(r.payload,'$.kind') IN ('income','expense','transfer','refund')"
                 .to_owned()
         }
         EntryList::Active => "json_extract(r.payload,'$.kind') IN ('income','expense')".to_owned(),
-        EntryList::DeletedTransfers if matches!(version, 1..=3) => {
+        EntryList::DeletedTransfers if matches!(version, 1..=4) => {
             format!(
                 "json_extract(r.payload,'$.kind')='transfer' AND {}",
                 manual_deletion(version)?
@@ -489,7 +492,7 @@ fn entry_revision(
     let allowed = match event.kind {
         EventKind::Transfer => transfer,
         EventKind::Income | EventKind::Expense => !transfer,
-        EventKind::Refund => !transfer && matches!(book_version(connection)?, 1..=3),
+        EventKind::Refund => !transfer && matches!(book_version(connection)?, 1..=4),
         _ => false,
     };
     if !allowed {
@@ -528,7 +531,7 @@ fn deleted_event(
 
 impl TransferChange {
     fn into_write(self, tx: &Connection, identity: WriteIdentity, sequence: i64) -> Result<Write> {
-        if !matches!(book_version(tx)?, 1..=3) {
+        if !matches!(book_version(tx)?, 1..=4) {
             return Err(CoreError::new("invalid_entry_kind", "此操作仅支持普通账簿"));
         }
         let prior = |revision: &str| entry_revision(tx, &identity.event_id, revision, true);
@@ -647,7 +650,7 @@ impl Store {
         }
         let categories = references(
             &tx,
-            "SELECT id,kind,name,archived FROM categories WHERE kind='expense' ORDER BY id LIMIT 257",
+            "SELECT id,kind,name,archived,NULL FROM categories WHERE kind='expense' ORDER BY id LIMIT 257",
         )?;
         let mut projection = read_snapshot(&tx, std::slice::from_ref(&month))?.projection;
         let report = projection
@@ -675,7 +678,7 @@ impl Store {
     ) -> Result<MonthCategoryPage> {
         valid_id(&category_id)?;
         let tx = self.connection.unchecked_transaction().map_err(db_error)?;
-        if !matches!(book_version(&tx)?, 1..=3) {
+        if !matches!(book_version(&tx)?, 1..=4) {
             return Err(CoreError::new(
                 "invalid_entry_kind",
                 "仅普通账簿可查看支出分类明细",
@@ -852,8 +855,13 @@ impl Store {
                     amount_minor: parse_yuan(&amount_yuan, true)?.to_string(),
                     note: String::new(),
                 };
-                let existed =
-                    ReferenceTarget::Account.already_created(&tx, &id, &account_kind, name)?;
+                let existed = ReferenceTarget::Account.already_created(
+                    &tx,
+                    &id,
+                    &account_kind,
+                    name,
+                    None,
+                )?;
                 if !existed {
                     insert_account(&tx, &id, &account_kind, name)?;
                 }
@@ -871,10 +879,17 @@ impl Store {
                 id,
                 category_kind,
                 name,
+                parent_id,
             } => {
                 let name = checked_name(&name)?;
-                if !ReferenceTarget::Category.already_created(&tx, &id, &category_kind, name)? {
-                    insert_category(&tx, &id, &category_kind, name)?;
+                if !ReferenceTarget::Category.already_created(
+                    &tx,
+                    &id,
+                    &category_kind,
+                    name,
+                    parent_id.as_deref(),
+                )? {
+                    insert_category(&tx, &id, &category_kind, name, parent_id.as_deref())?;
                 }
                 SaveAttempt::Category(id)
             }
@@ -890,7 +905,7 @@ impl Store {
                     kind: match direction {
                         Direction::Income => EventKind::Income,
                         Direction::Expense => EventKind::Expense,
-                        Direction::Refund if matches!(book_version(&tx)?, 1..=3) => {
+                        Direction::Refund if matches!(book_version(&tx)?, 1..=4) => {
                             EventKind::Refund
                         }
                         Direction::Refund => {
@@ -972,6 +987,9 @@ mod tests;
 #[path = "store_opening_tests.rs"]
 mod opening_tests;
 
+#[cfg(test)]
+#[path = "category_hierarchy_tests.rs"]
+mod category_hierarchy_tests;
 #[cfg(test)]
 #[path = "store_reference_tests.rs"]
 mod reference_tests;

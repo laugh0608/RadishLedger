@@ -28,7 +28,7 @@ pub struct Adjustment {
 }
 
 fn supported(connection: &Connection) -> Result<()> {
-    if !matches!(book_version(connection)?, 2 | 3) {
+    if !matches!(book_version(connection)?, 2..=4) {
         return Err(CoreError::new(
             "adjustment_unavailable",
             "对账原因仅能保存在普通账簿版本 2 和 3 中",
@@ -144,7 +144,7 @@ pub(super) fn latest(
     connection: &Connection,
     version: i64,
 ) -> Result<Option<BTreeMap<String, Adjustment>>> {
-    if !matches!(version, 2 | 3) {
+    if !matches!(version, 2..=4) {
         return Ok(None);
     }
     let mut statement = connection

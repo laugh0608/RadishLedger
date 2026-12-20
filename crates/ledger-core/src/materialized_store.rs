@@ -665,12 +665,12 @@ fn read_ledger(connection: &Connection, budget: &mut Budget<'_>) -> Result<Ledge
     Ok(LedgerRows {
         accounts: references(
             connection,
-            "SELECT id,kind,name,archived FROM accounts ORDER BY id",
+            "SELECT id,kind,name,archived,NULL FROM accounts ORDER BY id",
             budget,
         )?,
         categories: references(
             connection,
-            "SELECT id,kind,name,archived FROM categories ORDER BY id",
+            "SELECT id,kind,name,archived,NULL FROM categories ORDER BY id",
             budget,
         )?,
         revisions: revisions(connection, budget)?,

@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 #[path = "restore_roundtrip_db.rs"]
 pub(crate) mod roundtrip;
 
-const VERSION: i64 = 1001;
+const VERSION: i64 = 1002;
 const SCHEMA: [(&str, &str); 14] = [
     (
         "restore_control",
@@ -21,7 +21,7 @@ const SCHEMA: [(&str, &str); 14] = [
     ),
     (
         "restore_categories",
-        "CREATE TABLE restore_categories (position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, name TEXT NOT NULL, archived INTEGER NOT NULL CHECK(archived IN (0,1)))",
+        "CREATE TABLE restore_categories (position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, name TEXT NOT NULL, archived INTEGER NOT NULL CHECK(archived IN (0,1)), parent_id TEXT)",
     ),
     (
         "restore_revisions",
@@ -285,10 +285,17 @@ impl StageDb {
         ] {
             for (n, r) in refs.iter().enumerate() {
                 check_cancel(cancel)?;
-                tx.execute(
-                    &format!("INSERT INTO {table} VALUES(?1,?2,?3,?4,?5)"),
-                    params![n as i64, r.id, r.kind, r.name, r.archived],
-                )
+                if table == "restore_categories" {
+                    tx.execute(
+                        "INSERT INTO restore_categories VALUES(?1,?2,?3,?4,?5,?6)",
+                        params![n as i64, r.id, r.kind, r.name, r.archived, r.parent_id],
+                    )
+                } else {
+                    tx.execute(
+                        "INSERT INTO restore_accounts VALUES(?1,?2,?3,?4,?5)",
+                        params![n as i64, r.id, r.kind, r.name, r.archived],
+                    )
+                }
                 .map_err(db_error)?;
             }
         }
@@ -372,6 +379,8 @@ impl StageDb {
         };
         let accounts = references(&tx, "restore_accounts", &mut budget)?;
         let categories = references(&tx, "restore_categories", &mut budget)?;
+        crate::logical_snapshot::validate_category_hierarchy(&categories)
+            .map_err(|_| mismatch())?;
         let revisions = read_rows(&tx, "restore_revisions", &mut budget, |r, b| {
             Ok(Revision {
                 id: b.text(r, 1)?,
@@ -557,6 +566,7 @@ fn references(
     table: &str,
     budget: &mut ReadBudget<'_>,
 ) -> Result<Vec<Reference>> {
+    let category_table = table == "restore_categories";
     read_rows(connection, table, budget, |r, b| {
         let archived: i64 = r.get(4).map_err(db_error)?;
         if !matches!(archived, 0 | 1) {
@@ -567,6 +577,11 @@ fn references(
             kind: b.text(r, 2)?,
             name: b.text(r, 3)?,
             archived: archived == 1,
+            parent_id: if category_table {
+                b.optional(r, 5)?
+            } else {
+                None
+            },
         })
     })
 }

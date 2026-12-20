@@ -76,7 +76,7 @@ fn check_schema(connection: &Connection) -> Result<()> {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(db_error)?;
-    if version != 3 {
+    if !matches!(version, 3 | 4) {
         return Err(CoreError::new(
             "unsupported_schema",
             "受限撤销需要普通账簿版本 3",
