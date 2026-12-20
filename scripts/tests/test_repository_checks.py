@@ -24,7 +24,7 @@ class ArchitectureMapTest(unittest.TestCase):
                 "stage": "M0", "note": "Synthetic", "upstream": []}
         data = {"reviewed": "2026-11-29", "states": {"Draft": {"color": "#555", "meaning": "Design"}},
                 "nodes": [node]}
-        texts = {"AGENTS.md": "", "CLAUDE.md": "", "docs/architecture.md": "# Design\n"}
+        texts = {"AGENTS.md": "", "CLAUDE.md": CHECKS.CLAUDE_POINTER, "docs/architecture.md": "# Design\n"}
         for source, expected in (("../architecture.md#design", None),
                                  ("../missing.md", "missing or ignored local link"),
                                  ("../architecture.md#missing", "missing Markdown anchor")):
@@ -232,8 +232,29 @@ class RepositoryChecksTest(unittest.TestCase):
         self.write("CLAUDE.md", "Different root entry\n")
         files, _, texts, _ = self.inspect()
         failures = CHECKS.check_docs(self.root, files, texts)
-        for reason in ("unclosed code fence", "table row width", "must be identical"):
+        for reason in ("unclosed code fence", "table row width", "pointer template"):
             self.assertTrue(any(reason in error for error in failures), reason)
+
+    def test_root_and_current_line_limits_fail(self):
+        self.assertEqual(CHECKS.MAX_AGENTS_LINES, 300)
+        self.assertEqual(CHECKS.MAX_AGENTS_BYTES, 20480)
+        self.assertEqual(CHECKS.MAX_CURRENT_LINES, 130)
+        self.write("AGENTS.md", "# Boundary\n" + "line\n" * (CHECKS.MAX_AGENTS_LINES - 1))
+        files, _, texts, _ = self.inspect()
+        self.assertFalse(any("AGENTS.md exceeds" in error for error in CHECKS.check_docs(self.root, files, texts)))
+        self.write("AGENTS.md", "# Oversized\n" + "line\n" * CHECKS.MAX_AGENTS_LINES)
+        self.write("docs/status/current.md", "# Oversized\n" + "line\n" * CHECKS.MAX_CURRENT_LINES)
+        files, _, texts, _ = self.inspect()
+        failures = CHECKS.check_docs(self.root, files, texts)
+        self.assertTrue(any(f"AGENTS.md exceeds {CHECKS.MAX_AGENTS_LINES} line limit" in error for error in failures), failures)
+        self.assertTrue(any(f"docs/status/current.md exceeds {CHECKS.MAX_CURRENT_LINES} line limit" in error for error in failures), failures)
+        self.write("AGENTS.md", "# ByteBoundary\n" + "a" * (CHECKS.MAX_AGENTS_BYTES - len("# ByteBoundary\n\n")) + "\n")
+        files, _, texts, _ = self.inspect()
+        self.assertFalse(any("AGENTS.md exceeds" in error for error in CHECKS.check_docs(self.root, files, texts)))
+        self.write("AGENTS.md", "# ByteOversized\n" + "a" * CHECKS.MAX_AGENTS_BYTES + "\n")
+        files, _, texts, _ = self.inspect()
+        failures = CHECKS.check_docs(self.root, files, texts)
+        self.assertTrue(any(f"AGENTS.md exceeds {CHECKS.MAX_AGENTS_BYTES} byte limit" in error for error in failures), failures)
 
     def test_remote_policy_drift_fails(self):
         files, _, _, documents = self.inspect()

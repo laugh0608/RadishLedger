@@ -61,6 +61,10 @@ PR_ASSET_STEP = {
     "run": 'bash .radish-assets/check.sh --range "$RADISH_ASSET_BASE" "$RADISH_ASSET_HEAD"',
 }
 MAX_FILE_BYTES = 5 * 1024 * 1024
+CLAUDE_POINTER = "# Claude Code Entry\n\nSee @AGENTS.md\n"
+MAX_AGENTS_LINES = 300
+MAX_AGENTS_BYTES = 20480
+MAX_CURRENT_LINES = 130
 OPENSSL_SOURCE_PREFIX = "third-party/openssl-src/"
 OPENSSL_SOURCE_MANIFEST = "third-party/openssl-src-upstream.json"
 OPENSSL_SOURCE_MANIFEST_SHA256 = "cf19919264f45b1ffab02f34087f21db1967e7b107c2a1becd7b919841fbe60a"
@@ -437,8 +441,14 @@ def check_docs(root, files, texts):
     for name in ("AGENTS.md", "CLAUDE.md"):
         if name not in texts:
             errors.append(f"{name}: missing readable root collaboration entry")
-    if texts.get("AGENTS.md") != texts.get("CLAUDE.md"):
-        errors.append("AGENTS.md / CLAUDE.md must be identical")
+    if "CLAUDE.md" in texts and texts.get("CLAUDE.md") != CLAUDE_POINTER:
+        errors.append("CLAUDE.md must match the @AGENTS.md pointer template")
+    if "AGENTS.md" in texts and len(texts["AGENTS.md"].splitlines()) > MAX_AGENTS_LINES:
+        errors.append(f"AGENTS.md exceeds {MAX_AGENTS_LINES} line limit")
+    if "AGENTS.md" in texts and len(texts["AGENTS.md"].encode("utf-8")) > MAX_AGENTS_BYTES:
+        errors.append(f"AGENTS.md exceeds {MAX_AGENTS_BYTES} byte limit")
+    if "docs/status/current.md" in texts and len(texts["docs/status/current.md"].splitlines()) > MAX_CURRENT_LINES:
+        errors.append(f"docs/status/current.md exceeds {MAX_CURRENT_LINES} line limit")
     return errors
 
 
