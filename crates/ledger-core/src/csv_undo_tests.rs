@@ -1,5 +1,6 @@
 use super::*;
 use crate::csv_import::{Decision, SourceMatch, prepare, test_support::*};
+use crate::store::local_ledger::LedgerCommand;
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 
@@ -791,6 +792,87 @@ fn restore_entry_excludes_undo_tombstones_but_keeps_manually_deleted_imports() {
 #[test]
 fn local_refund_manual_restore_excludes_batch_undo_and_preserves_note() {
     check_manual_restore(&ONE.replace("支出", "退款"));
+}
+
+#[test]
+fn transfer_restore_uses_the_same_csv_undo_source_restriction_as_entries() {
+    let (_dir, _key, mut store) = database_v3();
+    let import = imported(
+        &mut store,
+        &(HEADER.to_owned()
+            + "还款,100.00,2026-01-09,CNY,,,银行,信用卡,src-5,撤销来源\n"
+            + "还款,50.00,2026-01-10,CNY,,,银行,信用卡,src-7,手动来源\n"),
+        2,
+    );
+    let rows = store.csv_task_rows(&import.target_id, &import.id).unwrap();
+    let manual_event = rows[1].event_id.clone().unwrap();
+    let undo = confirm(&mut store, &import, 800, &[1], 1);
+    store
+        .publish_csv_undo_batch(&import.target_id, &undo.id, 1, &no_cancel())
+        .unwrap();
+    let undo_row = store
+        .csv_undo_rows(&import.target_id, &undo.id)
+        .unwrap()
+        .remove(0);
+    let manual_revision = edit(&mut store, &import, 2, 1000, None);
+
+    let book = serde_json::to_value(store.local_book().unwrap()).unwrap();
+    let deleted = book["deletedTransfers"]["recentEntries"]
+        .as_array()
+        .unwrap();
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0]["id"], manual_event);
+    assert_eq!(deleted[0]["revisionId"], manual_revision);
+    let before = store.content_digest().unwrap();
+    let restore_undo: LedgerCommand = serde_json::from_value(serde_json::json!({
+        "kind":"transfer",
+        "sequence":store.sequence().unwrap(),
+        "identity":{"operationId":id(1010),"eventId":undo_row.event_id,
+        "revisionId":id(1011)},
+        "change":{"action":"restore","previousRevisionId":undo_row.revision_id}
+    }))
+    .unwrap();
+    assert_eq!(
+        store
+            .save_local(restore_undo, |_| panic!("restored csv undo transfer"))
+            .err()
+            .unwrap()
+            .code,
+        "stale_revision"
+    );
+    assert_eq!(store.content_digest().unwrap(), before);
+
+    store
+        .save_local(
+            serde_json::from_value(serde_json::json!({
+                "kind":"transfer",
+                "sequence":store.sequence().unwrap(),
+                "identity":{"operationId":id(1020),"eventId":manual_event,
+                "revisionId":id(1021)},
+                "change":{"action":"restore","previousRevisionId":manual_revision}
+            }))
+            .unwrap(),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(
+        serde_json::to_value(store.local_book().unwrap()).unwrap()["deletedTransfers"].is_null()
+    );
+    let active = serde_json::to_value(store.local_book().unwrap()).unwrap();
+    assert!(
+        active["recentEntries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"].as_str() == Some(manual_event.as_str()))
+    );
+    assert_eq!(
+        store
+            .csv_undo_task(&import.target_id, &undo.id)
+            .unwrap()
+            .deleted,
+        1
+    );
 }
 
 fn check_manual_restore(record: &str) {

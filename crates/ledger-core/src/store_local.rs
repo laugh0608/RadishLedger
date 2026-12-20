@@ -377,7 +377,10 @@ fn read_entries(
         }
         EntryList::Active => "json_extract(r.payload,'$.kind') IN ('income','expense')".to_owned(),
         EntryList::DeletedTransfers if matches!(version, 1..=3) => {
-            "json_extract(r.payload,'$.kind')='transfer'".to_owned()
+            format!(
+                "json_extract(r.payload,'$.kind')='transfer' AND {}",
+                manual_deletion(version)?
+            )
         }
         EntryList::DeletedTransfers => {
             return Err(CoreError::new(
@@ -506,11 +509,7 @@ fn deleted_event(
     transfer: bool,
 ) -> Result<Event> {
     valid_id(deleted_id)?;
-    let eligibility = if transfer {
-        "1"
-    } else {
-        manual_deletion(book_version(tx)?)?
-    };
+    let eligibility = manual_deletion(book_version(tx)?)?;
     let predecessor: String = tx
         .query_row(
             &format!(
