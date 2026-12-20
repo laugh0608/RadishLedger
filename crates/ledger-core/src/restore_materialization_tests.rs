@@ -370,6 +370,70 @@ fn materialization_keeps_csv_dedupe_even_after_delete_and_history_cannot_run() {
 }
 
 #[test]
+fn local_refund_in_selected_a02_book_rejects_ordinary_mutations() {
+    let _kdf = crate::crypto::KDF_TESTS.lock().unwrap();
+    let mut aliases = BTreeMap::new();
+    let fixture = Fixture::new(1, |store| {
+        aliases = crate::probe::populate_snapshot_fixture(store, "A02", "refund").unwrap();
+    });
+    let label = |name| aliases.iter().find(|(_, v)| v.as_str() == name).unwrap().0;
+    let mut candidate = Candidate::new(&fixture.stage).unwrap();
+    fixture.materialize(&mut candidate);
+    let host = fixture.host(&candidate);
+    let plan = host.confirm(target(&candidate), &flag()).unwrap();
+    let selected = host
+        .publish(plan, &flag(), Faults::default(), |_| Ok(()))
+        .unwrap();
+    let before = host.read_store(&selected).unwrap();
+    let digest = before.content_digest().unwrap();
+    let book = serde_json::to_value(before.local_book().unwrap()).unwrap();
+    assert_eq!(book["ordinary"], false);
+    assert_eq!(book["recentEntries"].as_array().unwrap().len(), 1);
+    assert_eq!(book["recentEntries"][0]["id"], label("expense").as_str());
+    assert!(book.get("deletedEntries").is_none());
+    drop(before);
+    let change = serde_json::json!({"kind":"changeReference","target":"account",
+        "sequence":book["sequence"],"original":book["accounts"][0],"change":{"action":"archive"}});
+    let result = host.write(&selected, |store| {
+        store.save_local(serde_json::from_value(change).unwrap(), |_| {
+            panic!("unexpected reference mutation")
+        })
+    });
+    assert_eq!(code(result), "invalid_entry_kind");
+    assert_eq!(
+        host.read_store(&selected)
+            .unwrap()
+            .content_digest()
+            .unwrap(),
+        digest
+    );
+    for kind in ["reviseEntry", "deleteEntry", "restoreEntry"] {
+        let mut command = serde_json::json!({"kind":kind,
+            "identity":{"operationId":id(910),"revisionId":id(911),"eventId":label("refund")},
+            "previousRevisionId":label("refund-v1")});
+        if kind == "reviseEntry" {
+            command["amountYuan"] = "90.00".into();
+            command["businessDate"] = "2026-01-31".into();
+        } else if kind == "restoreEntry" {
+            command["sequence"] = book["sequence"].clone();
+        }
+        let result = host.write(&selected, |store| {
+            store.save_local(serde_json::from_value(command).unwrap(), |_| {
+                panic!("unexpected refund write")
+            })
+        });
+        assert_eq!(code(result), "invalid_entry_kind");
+        assert_eq!(
+            host.read_store(&selected)
+                .unwrap()
+                .content_digest()
+                .unwrap(),
+            digest
+        );
+    }
+}
+
+#[test]
 fn materialized_candidate_enters_conditional_publication_and_accepts_a_new_write() {
     let _kdf = crate::crypto::KDF_TESTS.lock().unwrap();
     let fixture = Fixture::new(1, |store| {

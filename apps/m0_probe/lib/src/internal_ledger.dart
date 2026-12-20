@@ -13,6 +13,8 @@ enum InternalLedgerState {
   selectedRestore,
 }
 
+enum EntryList { active, deletedTransfers, deletedEntries }
+
 enum LedgerUnlock { password, recovery, system }
 
 typedef LedgerIdentity = (String, String);
@@ -186,9 +188,12 @@ class InternalLedger {
     Uint8List input, {
     required int index,
     required int sequence,
+    EntryList list = EntryList.active,
   }) => _authenticated(
     {
       'kind': 'readEntries',
+      if (list == EntryList.deletedTransfers) 'deleted_transfers': true,
+      if (list == EntryList.deletedEntries) 'deleted_entries': true,
       'unlock': unlock.name,
       'index': index,
       'sequence': sequence,
@@ -211,6 +216,28 @@ class InternalLedger {
       'sequence': sequence,
     },
     input,
+    expected,
+  );
+
+  Future<BootstrapResult> previewAdjustment(
+    LedgerIdentity expected,
+    LedgerUnlock unlock,
+    Uint8List credential,
+    Map<String, Object?> input,
+  ) => _authenticated(
+    {'kind': 'previewAdjustment', 'unlock': unlock.name, 'input': input},
+    credential,
+    expected,
+  );
+
+  Future<BootstrapResult> previewOpening(
+    LedgerIdentity expected,
+    LedgerUnlock unlock,
+    Uint8List credential,
+    Map<String, Object?> input,
+  ) => _authenticated(
+    {'kind': 'previewOpening', 'unlock': unlock.name, 'input': input},
+    credential,
     expected,
   );
 
@@ -253,14 +280,53 @@ class InternalLedger {
     String directory,
     String stage,
     int passwordBytes,
-    Uint8List input,
-  ) => _authenticated(
+    Uint8List input, {
+    required bool installUndo,
+  }) => _authenticated(
     {
-      'kind': 'upgradeCsvStorage',
+      'kind': installUndo ? 'upgradeCsvUndoStorage' : 'upgradeCsvStorage',
       'unlock': unlock.name,
       'input_directory': directory,
       'stage': stage,
       'archive_bytes': passwordBytes,
+    },
+    input,
+    expected,
+  );
+
+  Future<BootstrapResult> previewCsvUndo(
+    LedgerIdentity expected,
+    LedgerUnlock unlock,
+    String target,
+    String task,
+    Uint8List input, {
+    Map<String, dynamic>? cursor,
+  }) => _authenticated(
+    {
+      'kind': 'previewCsvUndo',
+      'unlock': unlock.name,
+      'target': target,
+      'task': task,
+      'cursor': cursor,
+    },
+    input,
+    expected,
+  );
+
+  Future<BootstrapResult> csvUndo(
+    LedgerIdentity expected,
+    LedgerUnlock unlock,
+    String target,
+    String task,
+    Map<String, Object?> operation,
+    Uint8List input,
+  ) => _authenticated(
+    {
+      'kind': 'csvUndo',
+      'unlock': unlock.name,
+      'target': target,
+      'task': task,
+      'operation': operation,
     },
     input,
     expected,

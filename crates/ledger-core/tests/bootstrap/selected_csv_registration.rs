@@ -1,4 +1,4 @@
-//! 正常宿主入口重选部分已处理的合成文件，在首批发布前独立恢复新任务。
+//! 正常宿主入口验证恢复账簿的批次提交、暂停续跑及独立归档恢复。
 use super::*;
 use radishledger_core::{
     archive_container::{self, CANDIDATE_LIMITS, host},
@@ -91,7 +91,7 @@ fn restore_empty(root: &Path, bytes: &[u8]) -> (Value, Zeroizing<Vec<u8>>) {
 }
 
 #[test]
-fn selected_csv_register_replays_and_restores_before_first_batch() {
+fn selected_csv_survives_first_batch_process_death_and_resumes_after_pause() {
     let choices = json!({"hasHeader":true, "fields":["kind","amount","date","currency","account","category","sourceId","note"],
         "kinds":["expense"], "accounts":[id(1)], "categories":[id(2)]});
     let temp = tempfile::tempdir().unwrap();
@@ -182,7 +182,7 @@ fn selected_csv_register_replays_and_restores_before_first_batch() {
         "csv_source_conflict"
     );
     assert_eq!(conflict["inheritedTasks"], json!([]));
-    let decisions = json!(["skip", "import", "skip"]);
+    let decisions = json!(["skip", "import", "import"]);
     let request = input(CSV, &choices, decisions.clone());
     plan["kind"] = json!("register");
     plan["proof"] = review["proof"].clone();
@@ -223,36 +223,24 @@ fn selected_csv_register_replays_and_restores_before_first_batch() {
         "operation_reused"
     );
     assert_eq!(
-        ok(run(query, &protection)).0["tasks"],
+        ok(run(query.clone(), &protection)).0["tasks"],
         json!([saved["task"]])
     );
-    assert_eq!(
-        error(
-            csv(json!({"kind":"publish","target":target,"task":id(10),"first":1})),
-            &protection
-        ),
-        "unsupported_csv_operation"
-    );
-    let open = ok(run(
-        json!({"kind":"openSelectedRestore","candidate":candidate,"selection":selection}),
-        &protection,
-    ))
-    .0;
-    assert_eq!(open["sequence"], 0);
-    assert_eq!(open["activeQueueCount"], 0);
-    let archive = backup("archive-pending");
-    assert_eq!(archive[10..12], [0, 3]);
-    let history = {
+    let open_action =
+        json!({"kind":"openSelectedRestore","candidate":candidate,"selection":selection});
+    let open = || ok(run(open_action.clone(), &protection)).0;
+    let before = open();
+    assert_eq!(before["sequence"], 0);
+    assert_eq!(before["activeQueueCount"], 0);
+    let pending = backup("archive-pending");
+    let read_history = |archive: &[u8]| {
+        assert_eq!(archive[10..12], [0, 3]);
         let _guard = ARCHIVE_KDF.lock().unwrap();
-        let opened = host::open(
-            &archive,
-            PASSWORD,
-            CANDIDATE_LIMITS,
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        let opened =
+            host::open(archive, PASSWORD, CANDIDATE_LIMITS, &AtomicBool::new(false)).unwrap();
         json!(opened.snapshot.inherited)
     };
+    let history = read_history(&pending);
     assert_eq!(history.as_array().unwrap().len(), 2);
     assert_eq!(
         history[0]["imports"]["batches"].as_array().unwrap().len(),
@@ -275,39 +263,220 @@ fn selected_csv_register_replays_and_restores_before_first_batch() {
         assert_eq!(row["record"], i + 1);
         assert_eq!(row["rowId"].as_str().unwrap().len(), 32);
         assert_eq!(row["outcome"], "pending");
-        assert_eq!(row["intent"].is_object(), i == 1);
+        assert_eq!(row["intent"].is_object(), i > 0);
     }
     let pending_event = &imports["rows"][1]["intent"]["eventId"];
     let collision = selected(json!({"kind":"saveLocal","command":{"kind":"entry",
         "direction":"expense","amountYuan":"0.12","businessDate":"2026-12-06","accountId":id(1),
         "categoryId":id(2),"identity":{"operationId":id(101),"eventId":pending_event,"revisionId":id(103)}}}));
     assert_eq!(error(collision, &protection), "materialization_mismatch");
+    assert_eq!(open(), before);
+
+    let publish = |target: &Value, first: usize| {
+        csv(json!({"kind":"publish","target":target,"task":id(10),"first":first}))
+    };
     assert_eq!(
-        ok(run(
-            json!({"kind":"openSelectedRestore","candidate":candidate,"selection":selection}),
+        error(
+            publish(&review["inheritedTasks"][0]["sourceTargetId"], 1),
             &protection
-        ))
-        .0,
-        open
+        ),
+        "csv_target_changed"
     );
-    drop(temp);
-    let fresh = tempfile::tempdir().unwrap();
-    let (restored, new_protection) = restore_empty(fresh.path(), &archive);
-    let reopened = ok(call(
-        fresh.path(),
-        RUN,
-        json!({"kind":"reopenRestoreCandidate","candidate":restored["candidate"]}),
-        &new_protection,
-    ))
-    .0;
-    assert_eq!(reopened, restored);
+    let action = publish(&target, 1);
+    assert_eq!(error(publish(&target, 2), &protection), "csv_batch_order");
+    let kill_at_batch_boundary = |point| {
+        let mut child = start(root, RUN, action.clone(), Some(point), &protection);
+        wait_at_marker(
+            &root.join("restore-csv-batch-paused.json"),
+            &mut child,
+            point,
+        );
+        let competing = run(action.clone(), &protection).0;
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        assert_eq!(competing["error"]["code"], "vault_busy");
+    };
+    kill_at_batch_boundary("selectedCsvBatchPrepared");
+    assert_eq!(open(), before);
+    assert_eq!(read_history(&backup("archive-rollback")), history);
+
+    kill_at_batch_boundary("selectedCsvBatchCommitted");
+    let committed = open();
+    assert_eq!(committed["sequence"], 1);
+    assert_eq!(committed["activeQueueCount"], 1);
+    assert_eq!(committed["netAssetsMinor"], "-303");
+    let reply = ok(run(action.clone(), &protection)).0;
     assert_eq!(
-        reopened["lastSegmentCsv"],
-        json!({"sourceTargetId":target,"tasks":1,"rows":3,"batches":0,"taskSample":[{
-            "id":id(10), "state":"ready","nextRecord":1,"total":3,"mappingFingerprint":review["mappingFingerprint"]
-        }]})
+        reply["batch"],
+        json!({"firstRecord":1,"lastRecord":2,"imported":1,"skipped":1,"replayed":true})
     );
-    assert_eq!(reopened["sequence"], 0);
-    assert_eq!(reopened["activeQueueCount"], 0);
-    assert_eq!(reopened["netAssetsMinor"], "-101");
+    for (field, expected) in [("nextRecord", 3), ("imported", 1), ("skipped", 1)] {
+        assert_eq!(reply["task"][field], expected, "{field}");
+    }
+    assert_eq!(ok(run(action.clone(), &protection)).0, reply);
+    assert_eq!(open(), committed);
+
+    let published = backup("archive-published");
+    let after = read_history(&published);
+    assert_eq!(after.as_array().unwrap().len(), 2);
+    assert_eq!(after[0], history[0]);
+    assert_eq!(after[0]["imports"]["sources"][0]["sourceId"], "one");
+    assert_eq!(after[1]["sequence"], 1);
+    let published_imports = &after[1]["imports"];
+    assert_eq!(published_imports["sourceTargetId"], target);
+    assert_eq!(
+        published_imports["batches"],
+        json!([{"taskId":id(10),"firstRecord":1,"lastRecord":2,"imported":1,"skipped":1}])
+    );
+    let rows = published_imports["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (i, outcome) in ["skipped", "imported", "pending"].iter().enumerate() {
+        assert_eq!(rows[i]["outcome"], *outcome);
+        assert_eq!(rows[i]["rowId"], imports["rows"][i]["rowId"]);
+        assert_eq!(rows[i]["intent"], imports["rows"][i]["intent"]);
+    }
+    let imported = &rows[1]["intent"];
+    assert_eq!(after[1]["intentHistory"], json!([imported]));
+    assert_eq!(
+        published_imports["sources"],
+        json!([{"namespace":"sample","sourceId":"two",
+        "event":imported["event"],"eventId":imported["eventId"],"revisionId":imported["revisionId"]}])
+    );
+
+    let pause = |target: &Value, paused: bool| {
+        csv(json!({"kind":"pause","target":target,"task":id(10),"paused":paused}))
+    };
+    assert_eq!(
+        error(pause(&inherited["sourceTargetId"], true), &protection),
+        "csv_target_changed"
+    );
+    let mut stale_pause = pause(&target, true);
+    stale_pause["selection"] = json!(id(77));
+    assert_eq!(error(stale_pause, &protection), "selection_stale");
+
+    let mut paused_task = reply["task"].clone();
+    paused_task["state"] = json!("cancelled");
+    for _ in 0..2 {
+        assert_eq!(
+            ok(run(pause(&target, true), &protection)).0["task"],
+            paused_task
+        );
+    }
+    // 每次 run 均使用新进程；重开、查任务和重读首批回执都不启动下一批。
+    let reopened = open();
+    assert_eq!(reopened["sequence"], 1);
+    assert_eq!(reopened["activeQueueCount"], 1);
+    assert_eq!(reopened["netAssetsMinor"], "-303");
+    assert_eq!(
+        ok(run(query.clone(), &protection)).0["tasks"],
+        json!([paused_task])
+    );
+    let paused_receipt = ok(run(action.clone(), &protection)).0;
+    assert_eq!(paused_receipt["batch"], reply["batch"]);
+    assert_eq!(paused_receipt["task"], paused_task);
+    let next = paused_task["nextRecord"].as_u64().unwrap() as usize;
+    let second = publish(&target, next);
+    assert_eq!(error(second.clone(), &protection), "csv_task_stopped");
+    assert_eq!(open(), reopened);
+
+    let paused = backup("archive-paused");
+    let mut expected_paused_history = after.clone();
+    expected_paused_history[1]["imports"]["tasks"][0]["state"] = json!("cancelled");
+    assert_eq!(read_history(&paused), expected_paused_history);
+
+    for _ in 0..2 {
+        assert_eq!(
+            ok(run(pause(&target, false), &protection)).0["task"],
+            reply["task"]
+        );
+    }
+    assert_eq!(open(), committed);
+    let completed = ok(run(second.clone(), &protection)).0;
+    assert_eq!(
+        completed["batch"],
+        json!({"firstRecord":3,"lastRecord":3,"imported":1,"skipped":0,"replayed":false})
+    );
+    assert_eq!(completed["task"]["state"], "complete");
+    assert_eq!(completed["task"]["nextRecord"], 4);
+    assert_eq!(completed["task"]["imported"], 2);
+    assert_eq!(completed["task"]["skipped"], 1);
+    for paused in [true, false] {
+        assert_eq!(
+            ok(run(pause(&target, paused), &protection)).0["task"],
+            completed["task"]
+        );
+    }
+    let mut second_replay = completed.clone();
+    second_replay["batch"]["replayed"] = json!(true);
+    assert_eq!(ok(run(second, &protection)).0, second_replay);
+    let first_replay = ok(run(action, &protection)).0;
+    assert_eq!(first_replay["batch"], reply["batch"]);
+    assert_eq!(first_replay["task"], completed["task"]);
+    let finished = open();
+    assert_eq!(finished["sequence"], 2);
+    assert_eq!(finished["activeQueueCount"], 2);
+    assert_eq!(finished["netAssetsMinor"], "-606");
+
+    let all_batches = backup("archive-complete");
+    let finished_history = read_history(&all_batches);
+    assert_eq!(finished_history.as_array().unwrap().len(), 2);
+    assert_eq!(finished_history[0], after[0]);
+    let mut expected_finished_history = after;
+    let tail = &mut expected_finished_history[1];
+    tail["sequence"] = json!(2);
+    let imports = &mut tail["imports"];
+    imports["tasks"][0]["state"] = json!("complete");
+    imports["tasks"][0]["nextRecord"] = json!(4);
+    imports["rows"][2]["outcome"] = json!("imported");
+    let last_intent = imports["rows"][2]["intent"].clone();
+    imports["batches"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"taskId":id(10),"firstRecord":3,"lastRecord":3,"imported":1,"skipped":0}));
+    let intents = tail["intentHistory"].as_array_mut().unwrap();
+    intents.push(last_intent);
+    intents.sort_by(|left, right| {
+        left["operationId"]
+            .as_str()
+            .cmp(&right["operationId"].as_str())
+    });
+    // 第 3 行无来源 ID，提交后仍只保留第 2 行的来源绑定。
+    assert_eq!(finished_history, expected_finished_history);
+
+    drop(temp);
+    for (archive, balance, batches, next, state, historical_sequence) in [
+        (&pending, "-101", 0, 1, "ready", 0),
+        (&published, "-303", 1, 3, "ready", 1),
+        (&paused, "-303", 1, 3, "cancelled", 1),
+        (&all_batches, "-606", 2, 4, "complete", 2),
+    ] {
+        let fresh = tempfile::tempdir().unwrap();
+        let (restored, new_protection) = restore_empty(fresh.path(), archive);
+        let reopened = ok(call(
+            fresh.path(),
+            RUN,
+            json!({"kind":"reopenRestoreCandidate","candidate":restored["candidate"]}),
+            &new_protection,
+        ))
+        .0;
+        assert_eq!(reopened, restored);
+        assert_eq!(
+            reopened["lastSegmentCsv"],
+            json!({"sourceTargetId":target,"tasks":1,"rows":3,"batches":batches,"taskSample":[{
+                "id":id(10), "state":state,"nextRecord":next,"total":3,"mappingFingerprint":review["mappingFingerprint"]
+            }]})
+        );
+        // 报告保留尾段历史序号；候选重开的内部检查另要求当前库序号和 outbox 为空。
+        assert_eq!(reopened["sequence"], historical_sequence);
+        assert_eq!(reopened["activeQueueCount"], 0);
+        assert_eq!(reopened["netAssetsMinor"], balance);
+        let switch = call(
+            fresh.path(),
+            RUN,
+            json!({"kind":"previewRestoreSwitch","candidate":restored["candidate"]}),
+            &new_protection,
+        )
+        .0;
+        assert_eq!(switch["error"]["code"], "unsupported_restore_selection");
+    }
 }

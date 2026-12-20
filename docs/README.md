@@ -23,7 +23,14 @@
 | 如何交付自部署和官方服务 | [自部署与托管](self-hosting.md) |
 | 如何导入、备份、恢复和换服务器 | [数据可迁移性](data-portability.md) |
 | M0-E 如何复核批次、归档保真与安全切换 | [数据可迁移共同案例](validation/portability-cases.md)、[容器宿主实验与独立输入](validation/portability-cases.md#56-e-container-宿主内存封装与有界解封)、[Android 活动切换](validation/portability-cases.md#514-android-用户确认与活动条件切换)、[再次归档与空目标恢复](validation/portability-cases.md#515-android-已选账簿写入与再次归档)、[待冻结契约](data-portability.md#9-冻结条件与实现顺序) |
-| 通用 CSV 预览与持久批次如何复现与核对 | [实验 profile 与入口](validation/portability-cases.md#51-e-csv-输入预览候选)、[手写合成材料](validation/csv-preview-cases.json)、[宿主持久任务与批次](validation/portability-cases.md#52-e-csv-持久任务与原子发布候选)、[Android 只读预览](validation/portability-cases.md#516-android-csv-只读导入预览)、[普通账簿分批导入与续跑](validation/portability-cases.md#518-android-普通账簿-csv-持久导入)、[已选恢复账簿的分段归档](data-portability.md#415-已选恢复账簿的-csv-历史归档契约) |
+| 通用 CSV 预览与持久批次如何复现与核对 | [实验 profile 与入口](validation/portability-cases.md#51-e-csv-输入预览候选)、[手写合成材料](validation/csv-preview-cases.json)、[宿主持久任务与批次](validation/portability-cases.md#52-e-csv-持久任务与原子发布候选)、[Android 只读预览](validation/portability-cases.md#516-android-csv-只读导入预览)、[普通账簿分批导入与续跑](validation/portability-cases.md#518-android-普通账簿-csv-持久导入)、[Android 已选账簿登记与独立恢复](validation/portability-cases.md#526-android-已选账簿-csv-持久登记与独立恢复) |
+| 普通账簿如何升级、撤销导入并核对恢复 | [Android 操作](development/mobile-core-prototype.md#819-android-普通账簿受控升级与撤销预览)、[E07 限制](data-portability.md#14-android-普通账簿-csv-受限撤销接入评审)、[批次与恢复验收](validation/portability-cases.md#532-android-普通账簿撤销批次与独立恢复) |
+| 如何找回误删的收入或支出 | [已删除收支与恢复](development/mobile-core-prototype.md#823-普通账簿已删除收支的显式恢复) · [删除与历史](domain-model.md#6-删除恢复与历史) |
+| Android 普通账簿如何录入、修改、删除和恢复转账及退款 | [整笔转账](development/mobile-core-prototype.md#821-普通账簿整笔转账) · [跨月退款](development/mobile-core-prototype.md#822-普通账簿跨月退款) · [A04 与 A02 验收动作](design/mobile-experience.md#131-普通账簿手动转账与退款) |
+| Android 普通账簿如何核对余额并记录固定差额 | [对账流程](development/mobile-core-prototype.md#824-普通账簿固定差额对账) · [对账的账务含义](domain-model.md#5-账户分类与对账) |
+| 如何修改期初并核对历史影响 | [期初余额修改](development/mobile-core-prototype.md#825-普通账簿期初余额修改) · [界面验收](design/mobile-experience.md#133-修改期初余额) |
+| 如何从月报核对支出分类净额 | [已有月汇总](development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计) · [明细下钻验收设计](design/mobile-experience.md#135-普通账簿月报支出分类明细) |
+| 如何改名、归档或重新启用账户与分类 | [管理流程及回执兼容](development/mobile-core-prototype.md#826-普通账簿账户和分类管理) · [A06 操作](design/mobile-experience.md#134-账户和分类管理) |
 | 手机布局、家族视觉和私有参考如何约束 | [移动端 UI 规范](design/mobile-experience.md)、[UI 采用决策](adr/0003-ui-family-and-private-references.md) |
 | 日常开发、分支、版本和验证怎么做 | [开发规范](development/README.md) |
 | 协作、Git、PR、Rulesets 与自动化如何约束 | [治理导航](governance/README.md) |

@@ -9,7 +9,13 @@ use crate::archive_container::{
 use crate::bootstrap_files as files;
 use crate::crypto::{self, Envelope, Secret};
 use crate::csv_import::mobile as csv;
-use crate::store::{Store, local_ledger::BookView, snapshot_store::materialized};
+#[cfg(not(target_os = "ios"))]
+use crate::store::ImportPoint;
+use crate::store::{
+    Store,
+    local_ledger::{BookView, EntryList},
+    snapshot_store::materialized,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -30,7 +36,7 @@ pub enum Operation {
     PreviewCsv {
         preview: csv::Request,
     },
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     CsvImport {
         operation: csv::import::Operation,
     },
@@ -41,7 +47,7 @@ pub enum Operation {
         stage: String,
         archive_bytes: usize,
     },
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     UpgradeCsvStorage {
         input_directory: Option<PathBuf>,
         stage: String,
@@ -132,7 +138,7 @@ pub(super) fn inspect(
         };
         report["candidate"] = json!(candidate);
         report["selection"] = json!(selection);
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(target_os = "ios"))]
         {
             let (version, target) = materialized::selected_csv_storage(&store)?;
             report["schemaVersion"] = json!(version);
@@ -194,7 +200,7 @@ pub(super) fn run(
         };
         return Ok(report(json!({"ready":true,"digest":digest})));
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     if let Operation::UpgradeCsvStorage {
         input_directory,
         stage,
@@ -230,13 +236,13 @@ pub(super) fn run(
             })
         });
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     if let Operation::CsvImport { operation } = &operation {
         return restore_selection::with_selected(directory, candidate, selection, |registration| {
             registration.with_store(
                 directory,
                 operation.credential(input)?,
-                matches!(operation, csv::import::Operation::Register { .. }),
+                operation.writable(),
                 |mut store| {
                     if store.schema_version()? != materialized::SELECTED_CSV_VERSION {
                         return Err(crate::CoreError::new(
@@ -244,18 +250,25 @@ pub(super) fn run(
                             "请先凭已核对的备份升级所选账簿",
                         ));
                     }
-                    if matches!(
-                        operation,
-                        csv::import::Operation::Publish { .. }
-                            | csv::import::Operation::Pause { .. }
-                    ) {
-                        return Err(crate::CoreError::new(
-                            "unsupported_csv_operation",
-                            "当前已选账簿仅支持预览、登记与查询导入任务",
-                        ));
-                    }
-                    let mut content =
-                        operation.run(&mut store, input, Some((candidate, selection)))?;
+                    let mut content = operation.run(
+                        &mut store,
+                        input,
+                        Some((candidate, selection)),
+                        |point| match point {
+                            ImportPoint::BeforeCommit => {
+                                interrupt(directory, Point::SelectedCsvBatchPrepared, pause)
+                            }
+                            ImportPoint::AfterCommit => {
+                                interrupt(directory, Point::SelectedCsvBatchCommitted, pause)
+                                    .map_err(|error| crate::CoreError {
+                                        code: "csv_batch_committed",
+                                        message: "批次已提交，请以原目标、任务和起点重试取回回执",
+                                        ..error
+                                    })
+                            }
+                            _ => Ok(()),
+                        },
+                    )?;
                     content["ready"] = json!(true);
                     Ok(report(content))
                 },
@@ -277,7 +290,7 @@ pub(super) fn run(
         registration.with_store(directory, input, writable, |mut store| {
             let content = match operation {
                 Operation::ReadEntries { index, sequence } => {
-                    json!({"ready":true,"entryPage":store.entry_page(index, sequence)?})
+                    json!({"ready":true,"entryPage":store.entry_page(index, sequence, EntryList::Active)?})
                 }
                 Operation::ReadMonth { month, sequence } => {
                     json!({"ready":true,"monthSummary":store.month_summary(month, sequence)?})
@@ -299,8 +312,12 @@ pub(super) fn run(
                     book_report(&mut content, book, Some(true));
                     content
                 }
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                Operation::UpgradeCsvStorage { .. } | Operation::CsvImport { .. } => {
+                #[cfg(not(target_os = "ios"))]
+                Operation::UpgradeCsvStorage { .. } => {
+                    unreachable!("selected CSV upgrade was already handled")
+                }
+                #[cfg(not(target_os = "ios"))]
+                Operation::CsvImport { .. } => {
                     unreachable!("selected CSV operation was already handled")
                 }
                 Operation::PrepareArchive { .. } | Operation::PreviewCsv { .. } => {
@@ -319,6 +336,9 @@ fn interrupt(directory: &Path, point: Point, requested: Option<Point>) -> Result
     files::publish(
         &directory.join(match point {
             Point::CsvUpgradePrepared | Point::CsvUpgradeCommitted => "restore-upgrade-paused.json",
+            Point::SelectedCsvBatchPrepared | Point::SelectedCsvBatchCommitted => {
+                "restore-csv-batch-paused.json"
+            }
             _ => "restore-save-paused.json",
         }),
         &encode(&json!({"point":point,"pid":std::process::id()}))?,

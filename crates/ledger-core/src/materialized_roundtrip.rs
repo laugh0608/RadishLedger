@@ -30,11 +30,17 @@ pub(crate) fn prepare_restored(
     )
 }
 
-fn segment_indexes<R: RestoredSegment>(segments: &[ArchiveSegment<R>]) -> IdentityIndexes<'_> {
-    IdentityIndexes::collect(segments.iter().map(|s| {
-        let view = s.view();
-        (view.intents, view.imports)
-    }))
+fn segment_indexes<'a, R: RestoredSegment>(
+    segments: &'a [ArchiveSegment<R>],
+    local_sources: &'a [Source],
+) -> IdentityIndexes<'a> {
+    IdentityIndexes::collect(
+        segments.iter().map(|s| {
+            let view = s.view();
+            (view.intents, view.imports)
+        }),
+        local_sources,
+    )
 }
 
 pub(crate) fn write_restored<R: RestoredSegment>(
@@ -67,7 +73,7 @@ pub(crate) fn write_restored<R: RestoredSegment>(
                 selected: &ledger.selected,
                 candidates: &ledger.candidates,
             },
-            indexes: segment_indexes(segments),
+            indexes: segment_indexes(segments, &[]),
             history: std::str::from_utf8(&encoded).map_err(|_| mismatch())?,
             digest: crate::crypto::hex(&Sha256::digest(contents.encode(limits, cancel)?)),
         },
@@ -120,12 +126,13 @@ pub(super) fn check_segment_indexes<R: RestoredSegment>(
     connection: &Connection,
     segments: &[ArchiveSegment<R>],
     local: &[Write],
+    local_sources: &[Source],
     budget: &mut Budget<'_>,
 ) -> Result<()> {
     check_identity_indexes(
         connection,
         segmented_layout(R::VERSION)?,
-        &segment_indexes(segments),
+        &segment_indexes(segments, local_sources),
         local,
         budget,
     )
@@ -153,7 +160,7 @@ pub(crate) fn inspect_restored_ready<R: RestoredSegment>(
     let mut budget = materialization_budget(limits, cancel);
     let ledger = read_ledger(&tx, &mut budget)?;
     crate::archive_container::restored::record_counts(&ledger, &history.segments, limits)?;
-    check_segment_indexes(&tx, &history.segments, &[], &mut budget)?;
+    check_segment_indexes(&tx, &history.segments, &[], &[], &mut budget)?;
     let contents = RestoredContents::from_rows(ledger, history.segments, &history.months, cancel)?;
     let digest: [u8; 32] = Sha256::digest(contents.encode(limits, cancel)?).into();
     if crate::crypto::hex(&digest) != expected {

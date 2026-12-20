@@ -4,7 +4,7 @@ use crate::bootstrap_files::{Files, identity, io_error};
 use crate::crypto::{self, Envelope, Profile, Secret};
 use crate::csv_import::{self, mobile as csv};
 pub use crate::store::local_ledger::LedgerCommand;
-use crate::store::{DbKey, Store, local_ledger::BookView};
+use crate::store::{CsvStorageUpgrade, DbKey, Store, local_ledger::BookView};
 use crate::{CoreError, Result, random_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -66,6 +66,8 @@ pub enum Point {
     LocalSaveCommitted,
     CsvUpgradePrepared,
     CsvUpgradeCommitted,
+    SelectedCsvBatchPrepared,
+    SelectedCsvBatchCommitted,
     RestoreSwitchPending,
     RestoreSwitchPublished,
     SelectedSavePrepared,
@@ -107,8 +109,20 @@ pub enum Action {
     },
     ReadEntries {
         unlock: Unlock,
+        #[serde(default)]
+        deleted_transfers: bool,
+        #[serde(default)]
+        deleted_entries: bool,
         index: u32,
         sequence: i64,
+    },
+    PreviewAdjustment {
+        unlock: Unlock,
+        input: crate::store::local_ledger::AdjustmentInput,
+    },
+    PreviewOpening {
+        unlock: Unlock,
+        input: crate::store::local_ledger::OpeningInput,
     },
     ReadMonth {
         unlock: Unlock,
@@ -131,7 +145,25 @@ pub enum Action {
         unlock: Unlock,
         operation: csv::import::Operation,
     },
+    PreviewCsvUndo {
+        unlock: Unlock,
+        target: String,
+        task: String,
+        cursor: Option<crate::csv_undo::PreviewCursor>,
+    },
+    CsvUndo {
+        unlock: Unlock,
+        target: String,
+        task: String,
+        operation: crate::csv_undo::Operation,
+    },
     UpgradeCsvStorage {
+        unlock: Unlock,
+        input_directory: Option<PathBuf>,
+        stage: String,
+        archive_bytes: usize,
+    },
+    UpgradeCsvUndoStorage {
         unlock: Unlock,
         input_directory: Option<PathBuf>,
         stage: String,
@@ -391,8 +423,9 @@ impl Bootstrap {
     }
 
     fn local_report(&self, ready: bool, book: Option<BookView>, last_save: Option<bool>) -> Value {
+        let can_adjust = book.as_ref().is_some_and(|view| view.can_adjust);
         json!({"vault":self.vault,"device":self.device,"ready":ready,"book":book,
-            "lastSaveCommitted":last_save,"pid":std::process::id()})
+            "canAdjust":can_adjust,"lastSaveCommitted":last_save,"pid":std::process::id()})
     }
 
     fn inspect_local(&self, files: &Files, root: &Secret) -> Result<Value> {
@@ -651,8 +684,9 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         return Err(CoreError::new("abi_mismatch", "bootstrap 实验 ABI 不兼容"));
     }
     let limit = match request.action {
+        Action::CsvUndo { ref operation, .. } => operation.input_limit(),
         Action::InspectCsvInput { .. } => csv_import::MAX_INPUT_BYTES,
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(target_os = "ios"))]
         Action::SelectedLedger {
             operation:
                 selected_ledger::Operation::CsvImport {
@@ -847,10 +881,15 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         | Action::PrepareProtection { unlock } => unlock,
         Action::PrepareArchive { unlock, .. }
         | Action::UpgradeCsvStorage { unlock, .. }
+        | Action::UpgradeCsvUndoStorage { unlock, .. }
         | Action::SaveLocal { unlock, .. }
         | Action::ReadEntries { unlock, .. }
+        | Action::PreviewAdjustment { unlock, .. }
+        | Action::PreviewOpening { unlock, .. }
         | Action::ReadMonth { unlock, .. }
         | Action::CsvImport { unlock, .. }
+        | Action::PreviewCsvUndo { unlock, .. }
+        | Action::CsvUndo { unlock, .. }
         | Action::CsvReferences { unlock }
         | Action::PreviewCsv { unlock, .. } => {
             if request.expected_identity.is_none() || matches!(unlock, Unlock::System) {
@@ -883,6 +922,11 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         archive_bytes,
         ..
     }
+    | Action::UpgradeCsvUndoStorage {
+        stage,
+        archive_bytes,
+        ..
+    }
     | Action::PrepareArchive {
         stage,
         archive_bytes,
@@ -893,17 +937,32 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         let root = b.root(&files, unlock, local)?;
         if let Action::UpgradeCsvStorage {
             input_directory, ..
+        }
+        | Action::UpgradeCsvUndoStorage {
+            input_directory, ..
         } = &request.action
         {
+            if !b.ready(&files, &root)? {
+                return Err(CoreError::new(
+                    "recovery_unconfirmed",
+                    "先确认恢复材料，再升级账簿",
+                ));
+            }
+            let upgrade = if matches!(request.action, Action::UpgradeCsvUndoStorage { .. }) {
+                CsvStorageUpgrade::Undo
+            } else {
+                CsvStorageUpgrade::Import
+            };
             let source = input_directory.as_deref().unwrap_or(&request.directory);
+            let stage_directory = archive::stage_path(source, stage)?;
             return archive::upgrade_from_backup(
-                source,
+                &stage_directory,
                 request.pause_at,
                 &b,
                 &files,
                 &root,
-                stage,
                 password,
+                upgrade,
             );
         }
         let store = b.open_local_query(&files, &root)?;
@@ -921,10 +980,40 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
         if store.fixture_digest()?.is_some() {
             return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
         }
-        let mut report = operation.run(&mut store, input, None)?;
+        let mut report = operation.run(&mut store, input, None, |_| Ok(()))?;
         report["vault"] = json!(b.vault);
         report["device"] = json!(b.device);
         report["ready"] = json!(true);
+        return Ok(Reply::public(report));
+    }
+    if let Action::CsvUndo {
+        target,
+        task,
+        operation,
+        ..
+    } = &request.action
+    {
+        let root = b.root(&files, unlock, operation.credential(input)?)?;
+        let mut store = b.open_local_query(&files, &root)?;
+        if store.fixture_digest()?.is_some() {
+            return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
+        }
+        let (version, _) = store.local_csv_storage()?;
+        if version != 3 {
+            return Err(CoreError::new(
+                "unsupported_schema",
+                "受限撤销需要普通账簿版本 3",
+            ));
+        }
+        if operation.writable() {
+            store = b.open(&files, &root, true)?;
+        }
+        let mut report = operation.run(&mut store, target, task, input)?;
+        report["vault"] = json!(b.vault);
+        report["device"] = json!(b.device);
+        report["ready"] = json!(true);
+        report["target"] = json!(target);
+        report["importTask"] = json!(task);
         return Ok(Reply::public(report));
     }
     if let Action::PreviewCsv { preview, .. } = &request.action {
@@ -937,14 +1026,67 @@ pub fn run(request: Request, input: &[u8]) -> Result<Reply> {
     }
     let root = b.root(&files, unlock, input)?;
     match request.action {
-        Action::ReadEntries {
-            index, sequence, ..
+        Action::PreviewCsvUndo {
+            target,
+            task,
+            cursor,
+            ..
         } => {
             let store = b.open_local_query(&files, &root)?;
-            let page = store.entry_page(index, sequence)?;
+            if store.fixture_digest()?.is_some() {
+                return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
+            }
+            store.local_csv_storage()?;
+            let page = store.csv_undo_preview_page(&target, &task, cursor)?;
+            return Ok(Reply::public(json!({
+                "vault":b.vault,"device":b.device,"ready":true,
+                "target":target,"task":task,"preview":page
+            })));
+        }
+        Action::ReadEntries {
+            index,
+            sequence,
+            deleted_transfers,
+            deleted_entries,
+            ..
+        } => {
+            use crate::store::local_ledger::EntryList;
+            let list = match (deleted_transfers, deleted_entries) {
+                (false, false) => EntryList::Active,
+                (true, false) => EntryList::DeletedTransfers,
+                (false, true) => EntryList::DeletedEntries,
+                (true, true) => {
+                    return Err(CoreError::new(
+                        "invalid_entry_page",
+                        "一次只能查询一种流水列表",
+                    ));
+                }
+            };
+            let store = b.open_local_query(&files, &root)?;
+            let page = store.entry_page(index, sequence, list)?;
             return Ok(Reply::public(
                 json!({"vault":b.vault,"device":b.device,"ready":true,"entryPage":page}),
             ));
+        }
+        Action::PreviewAdjustment { input, .. } => {
+            let store = b.open_local_query(&files, &root)?;
+            if store.fixture_digest()?.is_some() {
+                return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
+            }
+            let preview = store.preview_adjustment(input)?;
+            return Ok(Reply::public(json!({
+                "vault":b.vault,"device":b.device,"ready":true,"adjustment":preview
+            })));
+        }
+        Action::PreviewOpening { input, .. } => {
+            let store = b.open_local_query(&files, &root)?;
+            if store.fixture_digest()?.is_some() {
+                return Err(CoreError::new("fixture_read_only", "固定验收账簿仅供查看"));
+            }
+            let preview = store.preview_opening(input)?;
+            return Ok(Reply::public(json!({
+                "vault":b.vault,"device":b.device,"ready":true,"opening":preview
+            })));
         }
         Action::ReadMonth {
             month, sequence, ..

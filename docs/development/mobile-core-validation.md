@@ -51,7 +51,18 @@
 
 桥接比较只需要支撑上述边界的最小接口：初始化 / 打开合成账库、保存、查询、锁定 / 关闭和结果核对。两个候选共用 Rust 领域代码与样例，不各写一套核心，不提前规定最终函数名、完整 DTO 或目录层级。选型结论说明安全边界、生成与调试成本、release 体积 / 构建复现和维护取舍，经 ADR 固定采用方式。
 
-[内部账簿复现入口](mobile-core-prototype.md#8-android-内部账簿的创建与重开)覆盖 B06、B07、B09 和 B10 的部分动作。Rust 子进程核对录入、编辑和删除在事务提交前后中断的结果及原操作重放。Android 模拟器正常 release 验证了保存后强停、在新进程解锁并核对流水和余额。B08 的普通收支已有跨月编辑与删除证据，宿主另行核对过期修订和冲突候选拒绝。整笔转账和 C09 的真机锁定与敏感预览仍各按原案例验收。[编辑](mobile-core-prototype.md#82-普通收支的日期与金额编辑) · [删除](mobile-core-prototype.md#83-普通收支删除)
+[内部账簿复现入口](mobile-core-prototype.md#8-android-内部账簿的创建与重开)覆盖 B06–B10 的部分动作。宿主的提交前后强杀使用实际 Rust 子进程。模拟器使用 Android 内部 release，保存后强停并在新进程解锁，核对流水、余额或月报。两类中断发生的时点不同。
+
+| 普通账簿路径 | 宿主验证 | Android 模拟器验证 |
+| --- | --- | --- |
+| [收支编辑](mobile-core-prototype.md#82-普通收支的日期与金额编辑)、[删除](mobile-core-prototype.md#83-普通收支删除)与[恢复](mobile-core-prototype.md#823-普通账簿已删除收支的显式恢复) | 录入及三种变更的提交中断与重放。另验过期修订、候选、归档引用和手动删除与 CSV 撤销的区别 | 跨月编辑、删除、跨页恢复、取消与错口令，重开核对余额和两个月报表 |
+| [A04 整笔转账](mobile-core-prototype.md#821-普通账簿整笔转账) | 录入、修改、删除、恢复各在提交前后强杀并重放，双方同时生效，另验删除列表分页 | 删除和恢复后分别强停重开，核对两侧余额及日常收支。未单独验收还款或 CSV 撤销后的转账恢复 |
+| [A02 独立退款](mobile-core-prototype.md#822-普通账簿跨月退款) | 核对到账月、原消费和分类。编辑、删除、恢复各在提交前后强杀并重放，另验 CSV 撤销隔离 | 录入及跨月编辑、删除与恢复，逐次强停重开，核对原消费、余额和两个月的分类净额 |
+| [A05 固定差额](mobile-core-prototype.md#824-普通账簿固定差额对账) | 提交中断、过期拒绝、重放与归档回读。Flutter 在预览与确认之间补录，重开后按新余额计算 | 普通版本 2 先确认再补录，重开核对实际余额、原差额和月报 |
+| [A10 修改期初](mobile-core-prototype.md#825-普通账簿期初余额修改) | 原事件身份、观察过期、归档账户、歧义、冲突、提交中断、重放与归档回读 | 普通版本 2 取消、错口令、确认后重开。已有对账时再改期初，复核偏离提示、固定差额、余额与月报 |
+| [A06 账户和分类管理](mobile-core-prototype.md#826-普通账簿账户和分类管理) | 归档、改名、重新启用各在提交前后强杀。核对目标状态回执，拒绝过期确认，独立归档保全原修订和交易意图 | 普通版本 1 归档后改名、分别启用，重开核对历史、月报和可选性 |
+
+[月报小计](mobile-core-prototype.md#85-业务月份的收支汇总与分类小计)的核对覆盖跨月、负净额和归档分类。[分类明细](../design/mobile-experience.md#135-普通账簿月报支出分类明细)的查询、分页及返回状态需另行验收。C09 的真机锁定与敏感预览仍须单独验收。
 
 M0-B 整体完成仍需两端真机 release 核心调用、B 项相关边界与依赖许可证据；按阶段分期关闭，Android 部分在 M1 正式退出前、iOS 部分在 M2 双端准入前满足。它不再是内部开发的全量前置；某候选被实测排除可记录原因，不要求继续发展两套 bridge。用于加密 / 密钥的接口要能承接 C 项，不能把临时明文库当作可进入 M1 的存储基线。
 
@@ -108,7 +119,7 @@ M0-C 整体完成仍需两端实际加密库、文件边界、系统密钥失效
 
 对应 ADR 按适用平台记录采用、排除原因、影响与未验证范围；实际实现同步正式契约和真实检查入口。内部桥接选择只记录开发候选，不能提前作上表的生产冻结。M0-D 的条件提交、幂等、代次、删除与迁移冻结以[同步规格](../sync-protocol.md)和[事务共同案例](../validation/sync-cases.md)为评审入口；M0-E 的 CSV / 认证归档 / 暂存切换以[数据可迁移性](../data-portability.md)和 [E01–E24](../validation/portability-cases.md)评审并验证后冻结，均复用共同账务样例。空白设备仅依赖独立归档 / 备份口令恢复，与现有同库 bootstrap 重开分别取证；M0-B / C 的最小运行证据不能替代这两项，更不能直接宣布 M1 或公开 MVP 完成。
 
-D-DB 的 PostgreSQL 原子性实验和 E-CSV 的 SQLCipher 持久批次分别有[数据库入口](../validation/sync-cases.md#51-d-db-独立-postgresql-实验)与[导入入口](../validation/portability-cases.md#52-e-csv-持久任务与原子发布候选)。它们复用共同案例，但没有连接成端到端同步；CSV v2 的目标身份、来源及批次恢复只覆盖宿主实验，不由现有移动 v1 bootstrap 或薄桥接 / FRB 结果自动获得设备证据。后续接入需另验实际 UI、锁定 / 取消、切库与晚返回隔离。
+D-DB 的 PostgreSQL 原子性实验和 E-CSV 的 SQLCipher 持久批次复用共同案例，分别验证服务端事务与客户端本地写入。Android 内部 release 已通过薄桥接核对普通 `2`、`3` 版及已选 1008 的导入批次恢复，普通 `3` 版另有受限撤销实测。端到端同步、真机生命周期、切库与晚返回隔离各按相应矩阵取证。[数据库入口](../validation/sync-cases.md#51-d-db-独立-postgresql-实验) · [移动运行证据](#63-现有实现与真机入口缺口)
 
 ## 6. 真机批次准备与补验清单
 
@@ -149,8 +160,15 @@ API 24 仍只是 Android 编译候选；当前系统保护 adapter 在 API 30 �
 | [Android M0Protection](../../apps/m0_probe/android/app/src/main/kotlin/com/radishledger/radishledger_probe/M0Protection.kt) | API 30+ 能力检查、逐次认证、结构化失败、精确 alias 删除；API 31+ 创建响应读取 `KeyInfo.securityLevel`，API 30 记录 `unmeasured`；service 已将非秘密等级带到结果，UI 可显示原始代码 | 真机诊断仍需实际等级与平台错误码；转发与显示在宿主使用替身验证。UI 显示“可用”或等级代码不能代替实际认证与硬件等级核验 |
 | [Android 内部候选恢复](mobile-core-prototype.md#88-准备并重新解锁候选账簿) | 独立候选身份、受平台保护的 DB Key 封装、A11 事实与新发送队列核对。正常 release 已在 API 35 模拟器实测系统 PIN、保护项创建和读回及新 PID 同候选重开 | 真机系统项失效、硬件和文件保护仍按矩阵验收。保留认证取消、无认证、旧活动槽和原归档保全的判据 |
 | [Android 活动切换与再次归档](../validation/portability-cases.md#514-android-用户确认与活动条件切换) | 正常 release 模拟器验证空槽确认切换，经系统 PIN 保存后强停重开，以及 `0.2` Downloads 回读、发布并由另一空模拟器恢复。宿主另验选择未定、旧库竞争和提交窗口中断 | 真机验证保护、文件保存及空白设备恢复。非空原库切换的移动证据、真实 I/O 与掉电另验 |
-| [Android CSV 只读导入预览](../validation/portability-cases.md#516-android-csv-只读导入预览) | 正常 release 模拟器验证普通账簿的系统文件选择、映射、逐行错误和同 PID 前后台清理。已选恢复账簿预览及过期选择、序号拒绝有宿主进程证据 | 真机确认文件提供方和敏感内容生命周期，补已选恢复账簿的移动运行证据。普通账簿持久导入见下项 |
-| [Android 普通账簿 CSV 持久导入](../validation/portability-cases.md#518-android-普通账簿-csv-持久导入) | API 35 模拟器在内部 release 核对备份并升级，分两批导入 A01。暂停并强停后从第 4 条继续，同文件再选可明确跳过已导入行 | 真机上的资源占用、文件访问与生命周期，以及实际输入的留存和清理仍待验收。已选恢复账簿的设备端只提供预览 |
+| [Android CSV 只读导入预览](../validation/portability-cases.md#516-android-csv-只读导入预览) | 正常 release 模拟器验证普通账簿的系统文件选择、映射、逐行错误和同 PID 前后台清理。已选恢复账簿的只读预览及过期选择、序号拒绝有宿主进程证据，设备上的登记预览见下方 | 真机确认文件提供方和敏感内容生命周期，单独核对已选账簿的只读预览生命周期 |
+| [Android 普通账簿 CSV 持久导入](../validation/portability-cases.md#518-android-普通账簿-csv-持久导入) | API 35 模拟器在内部 release 核对备份并升级，分两批导入 A01。暂停并强停后从第 4 条继续，同文件再选可明确跳过已导入行 | 真机上的资源占用、文件访问与生命周期，以及实际输入的留存和清理仍待验收 |
+| [Android 已选恢复账簿受控升级](../validation/portability-cases.md#524-android-已选恢复账簿受控升级) | API 35 内部 release 实测系统认证取消、拒绝过期备份和 1003 原地升级。新 PID 解锁同一候选，升级前后 `0.2` 归档逐项核对 | 1005 与提交边界中断由宿主覆盖。真机认证、真实 I/O 和掉电另验 |
+| [Android CSV 分段归档恢复](../validation/portability-cases.md#525-android-03-受保护暂存与只读候选重开) | API 35 内部 release 读取独立 `0.3`，错口令拒绝，系统认证取消后可接续原候选。移除源档并强停后用系统 PIN 重开，当前活动槽仍为空 | 真机认证、实际 I/O 和掉电另验。移动端自己写出的归档见下项 |
+| [Android 已选账簿 CSV 持久登记](../validation/portability-cases.md#526-android-已选账簿-csv-持久登记与独立恢复) | API 35 内部 release 核对同文件的继承映射与已处理范围，显式登记后强停重开原任务。首次发布前的 `0.3` 在 Downloads 回读认证，另一空模拟器恢复后强停重开只读候选 | 真机保护、实际 I/O 和掉电另验。首批发布见下项 |
+| [Android 已选账簿 CSV 首批发布](../validation/portability-cases.md#527-android-已选账簿-csv-首批发布与回执恢复) | API 35 内部 release 实测认证取消、首批发布及新进程按原起点取回回执。发布后的 `0.3` 在独立空模拟器恢复，移除输入档后重开同一只读候选，保留 −303 分净资产和首批回执 | 提交边界由宿主取证。真机保护、实际 I/O 和掉电另验 |
+| [Android 已选账簿 CSV 暂停与续跑](../validation/portability-cases.md#528-android-已选账簿-csv-暂停与续跑) | 内部 release 实测暂停后强停重开、取消继续认证、显式继续后从第 3 行单独发布，以及完成后重读两批原回执。暂停档和完成档分别在空模拟器恢复，移除输入档后重开原只读候选 | 提交边界由宿主取证。真机保护、实际 I/O 和掉电另验 |
+| [Android 普通账簿撤销布局升级与预览](../validation/portability-cases.md#531-android-普通账簿受控升级与撤销预览) | 内部 release 经系统选择器拒绝陈旧 `0.1`，选回设备保存的匹配备份后原地升级。强停后核对原身份、原任务、保存及批次回执和逐行资格 | 提交前后强停边界和预览翻页一致性由宿主取证。旧包回退、真机、实际 I/O 和掉电另验 |
+| [Android 普通账簿撤销批次与独立恢复](../validation/portability-cases.md#532-android-普通账簿撤销批次与独立恢复) | 内部 release 逐行确认并拒绝修订已变的整批，暂停强停后核对原回执并确认尾批。两份 `0.1` 分别在独立空模拟器取消、重选、取消认证再继续，移除源档后强停重开同一候选。原活动槽与新队列为空 | 完整任务、选择、回执和容量回滚由宿主核对。真机、实际 I/O 和掉电另验 |
 | [iOS M0Protection](../../apps/m0_probe/ios/Runner/M0Protection.swift)、[M0FileBoundary](../../apps/m0_probe/ios/Runner/M0FileBoundary.swift)、[M0FileProtectionProbe](../../apps/m0_probe/ios/Runner/M0FileProtectionProbe.swift) | Keychain 精确 service / account；storage 请求 Complete；读取实际文件属性；可选有界 read / writeOpen 与独立合成对照 pwrite、同步 / 回读及关闭错误报告 | 首次创建 / 已有目录重开与新 DB / WAL / SHM 属性、真实设备锁屏读写拒绝均需实测；同一 bootstrap 库已接入 A11 前后复核，缺失 sidecar 单独标记；已有 iOS Simulator 页面复验不包含真机锁屏 IO 拒绝，实际目标覆盖见 current。不能只凭属性或对照写入通过 C02 / C09 |
 | [file_boundary_main.dart](../../apps/m0_probe/lib/file_boundary_main.dart)、[file_boundary.dart](../../apps/m0_probe/lib/src/file_boundary.dart) | App 内运行双 bridge × MEMORY / FILE、独立 A11 计数、属性验证与精确目录清理；真机属性缺失 / 较弱时拒绝，硬件结论始终未验证 | 新增可选 45 秒锁屏阶段与取消，独立对照实际写入及关闭错误检查，明确未执行 / 拒绝 / 恢复，详见[有界锁屏观测](mobile-core-prototype.md#715-ios-有界锁屏访问观测)；iOS 报告读取仍由模拟器控制器完成。需确定真机可用的有界非秘密报告获取方式与新 PID 证明；临时目录 journal 不作为设备重启后的持久归属保证 |
 | [Android 构建配置](../../apps/m0_probe/android/app/build.gradle.kts)、[iOS 工程](../../apps/m0_probe/ios/Runner.xcodeproj/project.pbxproj) | Android release 使用项目隔离测试签名；iOS 已有测试 bundle 标识和 native 构建链 | Android 核验现有包签名是否冲突；iOS 明确 team / profile 后再审阅最终签名包 entitlement 与 provisioning。native 构建成功不表示签名、安装或容器权限已验证 |

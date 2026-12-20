@@ -143,7 +143,8 @@ class RestoreCandidate {
     try {
       result.requireSuccess();
       if (result.report['candidate'] != id ||
-          result.report['activeQueueCount'] != 0) {
+          result.report['activeQueueCount'] != 0 ||
+          result.report['canSelect'] is! bool) {
         throw const BootstrapFailure('invalid_response');
       }
       return RestoreArchive.verifiedReport(result.report);

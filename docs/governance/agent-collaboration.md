@@ -117,3 +117,9 @@ current 维护阶段判断、跨专题接续顺位、阻塞与停止线；子专
 本仓采用 [Radish 系列资产规则 v1](https://github.com/RadishIntelligence/.github/tree/main/asset-policy/v1)。单个二进制超过 5 MiB 时须登记例外，新增二进制合计超过 10 MiB 时提示复核。本仓的输出路径和例外以 [policy.tsv](../../.radish-assets/policy.tsv) 为准。
 
 新克隆在仓库根目录运行 `git config --local core.hooksPath .githooks` 启用本地钩子。PR 检查会核对新增提交中的资产。可用 `bash .radish-assets/check.sh --staged` 检查暂存区。
+
+## 交付范围与并行协作
+
+暂存与本地提交须有覆盖该动作的任务授权。推送、合并和回流中的远端写入分别核对授权。交接时说明实际验证与缺口，区分工作树、本地提交和远端结果。未刷新时，`origin/*` 仅代表本地缓存。
+
+并行写入先分清路径，由一位整合者同步共享状态和证据。收尾重查 HEAD、暂存区、工作树和未跟踪文件，保留他人改动。维护根入口先核对双方差异，以 `AGENTS.md` 为编辑起点，同批同步 `CLAUDE.md`，检查只报告差异。

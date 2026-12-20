@@ -13,7 +13,7 @@ mod tests;
 pub const MAX_BATCH: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ImportPoint {
+pub(crate) enum ImportPoint {
     AfterFact,
     AfterSource,
     BeforeProgress,
@@ -29,7 +29,7 @@ fn target(connection: &Connection) -> Result<String> {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(db_error)?;
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     if version == snapshot_store::materialized::SELECTED_CSV_VERSION {
         return snapshot_store::materialized::selected_csv_target(connection);
     }
@@ -214,6 +214,7 @@ fn install_csv_schema(tx: &Transaction<'_>) -> Result<String> {
 
 #[path = "csv_upgrade.rs"]
 mod upgrade;
+pub(crate) use upgrade::CsvStorageUpgrade;
 
 impl Store {
     /// 仅新建 v2 隔离实验库；不升级 / 替换既有 v1，失败保留已创建文件供核对。
@@ -567,15 +568,11 @@ impl Store {
         first: usize,
         limits: crate::archive_container::Limits,
         cancel: &AtomicBool,
+        observe: impl FnMut(ImportPoint) -> Result<()>,
     ) -> Result<Batch> {
-        self.publish_csv_checked(
-            target,
-            task,
-            first,
-            cancel,
-            |_| Ok(()),
-            |tx| Self::check_csv_archive(tx, limits, cancel),
-        )
+        self.publish_csv_checked(target, task, first, cancel, observe, |tx| {
+            Self::check_csv_archive(tx, limits, cancel)
+        })
     }
 
     #[cfg(test)]

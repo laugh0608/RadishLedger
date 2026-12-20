@@ -20,6 +20,7 @@ mod pager_tests;
 
 #[path = "csv_store.rs"]
 mod csv_store;
+pub(crate) use csv_store::{CsvStorageUpgrade, ImportPoint};
 
 #[path = "csv_undo_store.rs"]
 mod csv_undo_store;
@@ -572,71 +573,6 @@ impl Store {
             .transpose()
     }
 
-    pub fn archive(&mut self, accounts: &[String], categories: &[String]) -> Result<()> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        for id in accounts {
-            if tx
-                .execute("UPDATE accounts SET archived=1 WHERE id=?1", [id])
-                .map_err(db_error)?
-                != 1
-            {
-                return Err(CoreError::new("missing_account", "资金账户不存在"));
-            }
-        }
-        for id in categories {
-            if tx
-                .execute("UPDATE categories SET archived=1 WHERE id=?1", [id])
-                .map_err(db_error)?
-                != 1
-            {
-                return Err(CoreError::new("missing_category", "分类不存在"));
-            }
-        }
-        tx.execute("UPDATE metadata SET sequence=sequence+1 WHERE id=1", [])
-            .map_err(db_error)?;
-        tx.commit().map_err(db_error)
-    }
-
-    pub fn rename(
-        &mut self,
-        accounts: &BTreeMap<String, String>,
-        categories: &BTreeMap<String, String>,
-    ) -> Result<()> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        for (id, name) in accounts {
-            if name.len() > 256
-                || tx
-                    .execute("UPDATE accounts SET name=?2 WHERE id=?1", params![id, name])
-                    .map_err(db_error)?
-                    != 1
-            {
-                return Err(CoreError::new("invalid_account", "账户改名失败"));
-            }
-        }
-        for (id, name) in categories {
-            if name.len() > 256
-                || tx
-                    .execute(
-                        "UPDATE categories SET name=?2 WHERE id=?1",
-                        params![id, name],
-                    )
-                    .map_err(db_error)?
-                    != 1
-            {
-                return Err(CoreError::new("invalid_category", "分类改名失败"));
-            }
-        }
-        tx.execute("UPDATE metadata SET sequence=sequence+1 WHERE id=1", [])
-            .map_err(db_error)?;
-        tx.commit().map_err(db_error)
-    }
-
     pub(crate) fn validation_audit(&self) -> Result<crate::validation::Audit> {
         let tx = self.connection.unchecked_transaction().map_err(db_error)?;
         let snapshot = read_snapshot(&tx, &[])?;
@@ -709,6 +645,15 @@ fn read_sequence(connection: &Connection) -> Result<i64> {
 }
 
 fn read_snapshot(connection: &Connection, months: &[String]) -> Result<Snapshot> {
+    read_snapshot_with(connection, months, |_, _, _| {})
+}
+
+// 从投影使用的同一批所选事实提取显示信息，避免按账户再次扫描账簿。
+fn read_snapshot_with(
+    connection: &Connection,
+    months: &[String],
+    mut visit: impl FnMut(&str, &str, &Event),
+) -> Result<Snapshot> {
     let ids = |sql: &str| -> Result<Vec<String>> {
         connection
             .prepare(sql)
@@ -736,16 +681,16 @@ fn read_snapshot(connection: &Connection, months: &[String]) -> Result<Snapshot>
         .map_err(db_error)?;
     for row in rows {
         let (event, revision, payload) = row.map_err(db_error)?;
-        selected.insert(event.clone(), revision);
         if let Some(payload) = payload {
-            events.push(
-                serde_json::from_str::<Event>(&payload)
-                    .map_err(|_| CoreError::new("corrupt_fact", "账务事实无法解释"))?,
-            );
-            active.insert(event);
+            let fact = serde_json::from_str::<Event>(&payload)
+                .map_err(|_| CoreError::new("corrupt_fact", "账务事实无法解释"))?;
+            visit(&event, &revision, &fact);
+            events.push(fact);
+            active.insert(event.clone());
         } else {
-            deleted.insert(event);
+            deleted.insert(event.clone());
         }
+        selected.insert(event, revision);
     }
     Ok(Snapshot {
         projection: project(&accounts, &categories, &events, months)?,
@@ -918,6 +863,9 @@ fn apply_write(
                     "invalid_adjustment",
                     "对账差额或观察版本无效",
                 ));
+            }
+            if let Some(account) = &event.account_id {
+                local_ledger::adjustment::check_candidates(tx, account)?;
             }
             let actual = read_snapshot(tx, &[])?.projection.balances_minor;
             if event

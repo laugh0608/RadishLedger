@@ -541,6 +541,197 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_transfer_reopens_a04_and_rejects_changed_observations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a04.db");
+        let key = DbKey::random().unwrap();
+        let mut store = Store::create(&path, &key).unwrap();
+        let input: Value = serde_json::from_str(CASES).unwrap();
+        let mut case = input["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "A04")
+            .unwrap()
+            .clone();
+        let steps = std::mem::take(case["steps"].as_array_mut().unwrap());
+        let (_, mut symbols, _) = populate_case(&mut store, &case, &[]).unwrap();
+        let event = symbols.id("event", "transfer").unwrap();
+        let from = symbols.id("account", "bank").unwrap();
+        let to = symbols.id("account", "cash").unwrap();
+        let save = |store: &mut Store, cmd: &Value| {
+            store.save_local(serde_json::from_value(cmd.clone()).unwrap(), |_| Ok(()))
+        };
+        let reject = |store: &mut Store, cmd: &Value, code: &str| {
+            let digest = store.content_digest().unwrap();
+            let error = store
+                .save_local(serde_json::from_value(cmd.clone()).unwrap(), |_| {
+                    panic!("unexpected save receipt")
+                })
+                .err()
+                .unwrap();
+            assert_eq!(error.code, code);
+            assert_eq!(digest, store.content_digest().unwrap());
+        };
+        let mut history = Vec::new();
+        for step in &steps {
+            let action = text(step, "action").unwrap();
+            let revision = symbols
+                .id("revision", text(step, "revisionId").unwrap())
+                .unwrap();
+            let mut change = json!({"action":action});
+            if let Some(label) = step["previousRevisionId"].as_str() {
+                change["previousRevisionId"] = json!(symbols.id("revision", label).unwrap());
+            }
+            if matches!(action, "record" | "revise") {
+                change["businessDate"] = step["businessDate"].clone();
+                change["fromAccountId"] = json!(from);
+                change["toAccountId"] = json!(to);
+                change["amountYuan"] = json!(if action == "record" { "20.00" } else { "30.00" });
+            }
+            let command = json!({"kind":"transfer","change":change,"sequence":store.sequence().unwrap(),
+                "identity":{"eventId":event,"operationId":random_id().unwrap(),"revisionId":revision}});
+            let mut stale = command.clone();
+            stale["sequence"] = json!(store.sequence().unwrap() - 1);
+            reject(&mut store, &stale, "stale_observation");
+            if action == "record" {
+                for (value, code) in [
+                    (&from, "same_account"),
+                    (&random_id().unwrap(), "missing_account"),
+                ] {
+                    let mut invalid = command.clone();
+                    invalid["change"]["toAccountId"] = json!(value);
+                    reject(&mut store, &invalid, code);
+                }
+            }
+            if action == "restore" {
+                let mut invalid = command.clone();
+                invalid["change"]["previousRevisionId"] =
+                    json!(symbols.id("revision", "transfer-v2").unwrap());
+                reject(&mut store, &invalid, "stale_revision");
+                invalid["change"]["amountYuan"] = json!("100");
+                assert!(
+                    serde_json::from_value::<crate::store::local_ledger::LedgerCommand>(invalid)
+                        .is_err()
+                );
+            }
+            let book = serde_json::to_value(save(&mut store, &command).unwrap()).unwrap();
+            drop(store);
+            store = Store::open(&path, &key).unwrap();
+            let actual = snapshot(&store, &symbols, &["2026-01".into()]).unwrap();
+            assert!(
+                equivalent(&actual, &step["expected"], true),
+                "{action}: {actual}"
+            );
+            assert_eq!(
+                book,
+                serde_json::to_value(store.local_book().unwrap()).unwrap()
+            );
+            let deleted = action == "delete";
+            assert_eq!(
+                book["recentEntries"].as_array().unwrap().is_empty(),
+                deleted
+            );
+            assert_eq!(book.get("deletedTransfers").is_some(), deleted);
+            let page = if deleted {
+                &book["deletedTransfers"]
+            } else {
+                &book
+            };
+            assert_eq!(page["deleted"], deleted);
+            let row = &page["recentEntries"][0];
+            assert_eq!(row["id"], event);
+            assert_eq!(row["revisionId"], revision);
+            assert_eq!(row["fromAccountId"], from);
+            assert_eq!(row["toAccountId"], to);
+            assert_eq!(
+                row["amountMinor"],
+                if action == "record" { "2000" } else { "3000" }
+            );
+            stale["identity"]["operationId"] = json!(random_id().unwrap());
+            reject(&mut store, &stale, "stale_revision");
+            history.push(command);
+            let before = store.content_digest().unwrap();
+            for prior in &history {
+                save(&mut store, prior).unwrap();
+            }
+            assert_eq!(before, store.content_digest().unwrap());
+        }
+        let mut delete = history[2].clone();
+        delete["identity"]["operationId"] = json!(random_id().unwrap());
+        delete["identity"]["revisionId"] = json!(random_id().unwrap());
+        delete["change"]["previousRevisionId"] = history[3]["identity"]["revisionId"].clone();
+        delete["sequence"] = json!(store.sequence().unwrap());
+        let base = symbols.id("revision", "transfer-v1").unwrap();
+        let candidate = store.revision_event(&base).unwrap().unwrap();
+        store
+            .receive_candidate(&event, &random_id().unwrap(), &base, &candidate)
+            .unwrap();
+        reject(&mut store, &delete, "stale_candidates");
+    }
+
+    #[test]
+    fn local_refund_uses_arrival_month_and_expense_category_from_a02() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a02.db");
+        let key = DbKey::random().unwrap();
+        let mut store = Store::create(&path, &key).unwrap();
+        let input: Value = serde_json::from_str(CASES).unwrap();
+        let mut case = input["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "A02")
+            .unwrap()
+            .clone();
+        let refund = case["steps"].as_array_mut().unwrap().pop().unwrap();
+        let (_, mut symbols, months) = populate_case(&mut store, &case, &[]).unwrap();
+        let income = random_id().unwrap();
+        store.add_category(&income, "income", "合成工资").unwrap();
+        let command = json!({"kind":"entry","direction":"refund",
+            "businessDate":refund["businessDate"],"amountYuan":"150.00",
+            "accountId":symbols.id("account","bank").unwrap(),
+            "categoryId":symbols.id("category","shopping").unwrap(),
+            "identity":{"operationId":random_id().unwrap(),"eventId":symbols.id("event","refund").unwrap(),
+            "revisionId":symbols.id("revision","refund-v1").unwrap()}});
+        let mut invalid = command.clone();
+        invalid["categoryId"] = json!(income);
+        let before = store.content_digest().unwrap();
+        let error = store
+            .save_local(serde_json::from_value(invalid).unwrap(), |_| {
+                panic!("invalid refund")
+            })
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "category_type_mismatch");
+        assert_eq!(before, store.content_digest().unwrap());
+        let save = |s: &mut Store| {
+            s.save_local(serde_json::from_value(command.clone()).unwrap(), |_| Ok(()))
+                .unwrap()
+        };
+        let book = serde_json::to_value(save(&mut store)).unwrap();
+        assert_eq!(book["recentEntries"][0]["kind"], "refund");
+        assert_eq!(
+            book["recentEntries"][0]["categoryId"],
+            command["categoryId"]
+        );
+        drop(store);
+        let mut store = Store::open(&path, &key).unwrap();
+        assert_eq!(
+            book,
+            serde_json::to_value(store.local_book().unwrap()).unwrap()
+        );
+        assert!(equivalent(
+            &snapshot(&store, &symbols, &months).unwrap(),
+            &refund["expected"],
+            true
+        ));
+        let digest = store.content_digest().unwrap();
+        save(&mut store);
+        assert_eq!(digest, store.content_digest().unwrap());
+    }
+
+    #[test]
     fn local_edit_reopens_with_a08_months_and_category_totals() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a08.db");

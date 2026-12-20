@@ -68,6 +68,8 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
   String? _proof;
   List<String?> _decisions = [];
   List<Map<String, dynamic>> _previous = [];
+  List<Map<String, dynamic>> _inherited = [];
+  String? _mappingFingerprint;
   bool get _importing => widget.importTarget != null;
   _Step _step = _Step.file;
   LedgerUnlock _unlock = LedgerUnlock.password;
@@ -137,6 +139,8 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
     _task = null;
     _decisions = [];
     _previous = [];
+    _inherited = [];
+    _mappingFingerprint = null;
     _columns = null;
     _fields = [];
     _bindings = [];
@@ -412,31 +416,43 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
             (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
           ).join();
         }
-        final report = _importing
-            ? await _report(
-                _ledger.csvImport(widget.location.identity!, _unlock, {
-                  'kind': register ? 'register' : 'review',
-                  'preview': request,
-                  'task': _task,
-                  'target': widget.importTarget,
-                  'batch_size': int.parse(_batch.text),
-                  if (register) 'proof': _proof,
-                }, input),
-              )
-            : selection == null
-            ? await _report(
-                _ledger.previewCsv(
-                  widget.location.identity!,
-                  _unlock,
-                  request,
-                  input,
-                ),
-              )
-            : await _selectedReport(
-                selection,
-                selection.action({'kind': 'previewCsv', 'preview': request}),
-                input,
-              );
+        final operation = <String, Object?>{
+          'kind': register ? 'register' : 'review',
+          'preview': request,
+          'task': _task,
+          'target': widget.importTarget,
+          if (_importing) 'batch_size': int.parse(_batch.text),
+          if (register) 'proof': _proof,
+        };
+        final Map<String, dynamic> report;
+        if (selection != null) {
+          final action = _importing
+              ? {'kind': 'csvImport', 'operation': operation}
+              : {'kind': 'previewCsv', 'preview': request};
+          report = await _selectedReport(
+            selection,
+            selection.action(action),
+            input,
+          );
+        } else if (_importing) {
+          report = await _report(
+            _ledger.csvImport(
+              widget.location.identity!,
+              _unlock,
+              operation,
+              input,
+            ),
+          );
+        } else {
+          report = await _report(
+            _ledger.previewCsv(
+              widget.location.identity!,
+              _unlock,
+              request,
+              input,
+            ),
+          );
+        }
         _requireCurrent(epoch);
         if (register) {
           final task = report['task'] as Map;
@@ -453,6 +469,12 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
           }
           _proof = report['proof'] as String;
           _previous = List<Map<String, dynamic>>.from(report['previousTasks']);
+          if (selection != null) {
+            _inherited = List<Map<String, dynamic>>.from(
+              report['inheritedTasks'],
+            );
+            _mappingFingerprint = report['mappingFingerprint'] as String;
+          }
         }
         final preview = report['csvPreview'] as Map;
         if (preview['sequence'] != request['sequence']) {
@@ -493,6 +515,42 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
       onChanged: _busy ? null : (value) => setState(() => change(value)),
     ),
   );
+
+  Widget _inheritedTask(Map<String, dynamic> task) {
+    final mapping = task['mapping'] as Map;
+    final range = task['processedRange'] as Map?;
+    final progress = range == null
+        ? '尚无已处理记录'
+        : '已处理第 ${range['firstRecord']}–${range['lastRecord']} 条';
+    final same = task['mappingFingerprint'] == _mappingFingerprint;
+    return ExpansionTile(
+      title: Text('继承任务 ${task['taskId']}'),
+      subtitle: Text(
+        '$progress，共 ${task['total']} 条 · ${same ? '与当前映射一致' : '与当前映射不同'}',
+      ),
+      children: [
+        ListTile(
+          title: Text('来源命名空间 ${mapping['sourceNamespace']}'),
+          subtitle: Text(
+            (mapping['fields'] as List).indexed
+                .map((column) => '第 ${column.$1 + 1} 列 ${_roles[column.$2]}')
+                .join('、'),
+          ),
+        ),
+        for (final (field, names) in [
+          ('kinds', _kinds),
+          ('accounts', _accounts),
+          ('categories', _categories),
+        ])
+          for (final entry in (mapping[field] as Map).entries)
+            ListTile(
+              title: Text(
+                '${entry.key} → ${names[entry.value] ?? entry.value}',
+              ),
+            ),
+      ],
+    );
+  }
 
   List<Widget> _authentication(String action, VoidCallback onPressed) => [
     if (_selection == null) ...[
@@ -639,6 +697,7 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
           Text(
             '此文件已有任务 ${task['id']}，已导入 ${task['imported']}，已跳过 ${task['skipped']}，共 ${task['total']} 条。已处理范围为前 ${(task['nextRecord'] as int) - 1} 条。',
           ),
+        for (final task in _inherited) _inheritedTask(task),
         TextButton(
           onPressed: _busy
               ? null
@@ -670,6 +729,8 @@ class _CsvPreviewPageState extends State<CsvPreviewPage>
                   _proof = null;
                   _decisions = [];
                   _previous = [];
+                  _inherited = [];
+                  _mappingFingerprint = null;
                   _rows = [];
                   _step = _Step.bindings;
                 }),

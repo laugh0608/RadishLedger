@@ -526,6 +526,21 @@ pub(crate) fn open(
     open_observed::<RestoredWrites>(input, password, limits, cancel, |_| Ok(()))
 }
 
+pub(crate) fn verify_readback(
+    input: &[u8],
+    password: &[u8],
+    limits: Limits,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    #[cfg(not(target_os = "ios"))]
+    if Version::read_minor(input, Version::RestoredCsv) == Some(Version::RestoredCsv) {
+        open_observed::<CsvSegment>(input, password, limits, cancel, |_| Ok(()))?;
+        return Ok(());
+    }
+    open(input, password, limits, cancel)?;
+    Ok(())
+}
+
 pub(crate) fn open_segmented<R: RestoredSegment>(
     input: &[u8],
     password: &[u8],

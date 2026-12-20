@@ -6,9 +6,10 @@ use crate::archive_container::{
 };
 use crate::bootstrap_files::{self, io_error};
 use crate::crypto::Secret;
+use crate::csv_import::TaskState;
 use crate::logical_snapshot;
 use crate::restore_stage::{Task, Ticket};
-use crate::store::DbKey;
+use crate::store::{CsvStorageUpgrade, DbKey};
 use crate::{CoreError, Result, store::Store};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -107,16 +108,12 @@ pub(super) fn verify(
             "下载目录回读的文件与本次归档不一致",
         ));
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    archive_container::host::open(&actual, password, CANDIDATE_LIMITS, &AtomicBool::new(false))?;
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    archive_container::restored::open(
+    archive_container::restored::verify_readback(
         &actual,
         password,
         CANDIDATE_LIMITS,
         &AtomicBool::new(false),
-    )?;
-    Ok(())
+    )
 }
 
 pub(super) fn restored_report(contents: &logical_snapshot::Contents, ticket: &Ticket) -> Value {
@@ -150,6 +147,32 @@ pub(super) fn roundtrip_report<R: RestoredSegment>(
         &contents.verification,
         ticket,
     );
+    if R::VERSION == Version::RestoredCsv {
+        let (mut tasks, mut paused, mut sources, mut pending, mut batches) = (0, 0, 0, 0, 0);
+        for imports in facts
+            .history
+            .iter()
+            .filter_map(|segment| segment.view().imports)
+        {
+            tasks += imports.tasks.len();
+            paused += imports
+                .tasks
+                .iter()
+                .filter(|task| task.state == TaskState::Cancelled)
+                .count();
+            sources += imports.sources.len();
+            pending += imports
+                .rows
+                .iter()
+                .filter(|row| row.outcome == logical_snapshot::ImportOutcome::Pending)
+                .count();
+            batches += imports.batches.len();
+        }
+        result["csvHistory"] = json!({
+            "segments":facts.history.len(), "tasks":tasks, "pausedTasks":paused,
+            "sources":sources, "pendingRows":pending, "batches":batches
+        });
+    }
     if R::VERSION == Version::RestoredCsv
         && let Some(tail) = facts.history.last().and_then(|s| s.view().imports)
     {
@@ -208,7 +231,7 @@ pub(super) fn restore_input(parent: &Path) -> Result<Vec<u8>> {
     )
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 pub(super) fn selected_upgrade_backup(
     directory: &Path,
     stage: &str,
@@ -228,27 +251,22 @@ pub(super) fn selected_upgrade_backup(
 
 /// 用已保存归档核对升级前事实。选择锁与账簿锁由普通账簿入口持有至回执返回。
 pub(super) fn upgrade_from_backup(
-    directory: &Path,
+    stage_directory: &Path,
     pause: Option<Point>,
     bootstrap: &Bootstrap,
     files: &Files,
     root: &Secret,
-    stage: &str,
     password: &[u8],
+    upgrade: CsvStorageUpgrade,
 ) -> Result<Reply> {
-    if !bootstrap.ready(files, root)? {
-        return Err(CoreError::new(
-            "recovery_unconfirmed",
-            "先确认恢复材料，再升级账簿",
-        ));
-    }
     let cancel = AtomicBool::new(false);
-    let input = restore_input(&stage_path(directory, stage)?)?;
+    let input = restore_input(stage_directory)?;
     let backup = archive_container::open(&input, password, CANDIDATE_LIMITS, &cancel)?;
     drop(input);
     let mut store = bootstrap.open(files, root, true)?;
     bootstrap.last_local_save(files, root, &store)?;
     let target = store.upgrade_csv_storage(
+        upgrade,
         &bootstrap.vault,
         &bootstrap.device,
         &backup,
@@ -257,12 +275,15 @@ pub(super) fn upgrade_from_backup(
     )?;
     point(files, Point::CsvUpgradeCommitted, pause).map_err(|error| CoreError {
         code: "csv_upgrade_committed",
-        message: "原账簿已升到版本 2，请重新解锁核对导入目标",
+        message: match upgrade {
+            CsvStorageUpgrade::Import => "原账簿已升到版本 2，请重新解锁核对导入目标",
+            CsvStorageUpgrade::Undo => "原账簿已升到版本 3，请重新解锁核对导入目标",
+        },
         ..error
     })?;
     Ok(Reply::public(
         json!({"vault":bootstrap.vault,"device":bootstrap.device,
-        "ready":true,"schemaVersion":2,"csvTargetId":target}),
+        "ready":true,"schemaVersion":upgrade.destination(),"csvTargetId":target}),
     ))
 }
 

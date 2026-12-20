@@ -146,6 +146,7 @@ fn a01_csv_rearchives_sources_and_receipts_without_reactivating_outbox() {
                     first,
                     CANDIDATE_LIMITS,
                     &flag(),
+                    |_| Ok(()),
                 )
                 .unwrap();
         }

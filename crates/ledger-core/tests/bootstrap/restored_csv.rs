@@ -32,6 +32,11 @@ fn restored_csv_candidate_reopens_in_new_process_without_archive_or_stage_key() 
     let (report, key) = ok(stage_action(prepare.clone(), password));
     let ticket = &report["ticket"];
     assert_eq!(ticket["restored"], 3);
+    let history = json!({
+        "segments":3, "tasks":3, "pausedTasks":1,
+        "sources":2, "pendingRows":1, "batches":3
+    });
+    assert_eq!(report["csvHistory"], history);
     let auth = Zeroizing::new([&key[..], password].concat());
     let inspect = |t: &Value| {
         stage_action(
@@ -94,6 +99,8 @@ fn restored_csv_candidate_reopens_in_new_process_without_archive_or_stage_key() 
     let auth2 = Zeroizing::new([&second_key[..], password].concat());
     assert_eq!(register(second, &auth2)["candidate"], *candidate);
     let result = ok(materialize(second, &second_key, password)).0;
+    assert_eq!(result["csvHistory"], history);
+    assert_eq!(result["canSelect"], false);
     assert_eq!(result["activeQueueCount"], 0);
     assert_eq!(result["netAssetsMinor"], "8800");
     assert_eq!(result["revisions"], 3);

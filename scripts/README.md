@@ -43,7 +43,7 @@ Issue 表单继续使用 JSON-compatible YAML，按 JSON 完整解析。其他�
 
 `PR Checks` 在合并候选执行 `check-repo`，提交检查不把 GitHub 合成 merge commit 当作用户提交。真实 merge commit 根据父提交数量豁免 Conventional Commits；单父提交即使以 `Merge` 开头也不能绕过检查。PR 范围拒绝已知 AI 的 `Co-authored-by` 署名。
 
-`Repo Hygiene` 在 PR 上先执行 `bash .radish-assets/check.sh --range "$RADISH_ASSET_BASE" "$RADISH_ASSET_HEAD"`。两个环境变量分别取自 PR 的 base SHA 和 head SHA。治理校验固定这一步的位置、事件条件和调用，完整仓库检查在 PR 与手动触发时均执行。
+`Repo Hygiene` 在 PR 上先执行 `bash .radish-assets/check.sh --range "$RADISH_ASSET_BASE" "$RADISH_ASSET_HEAD"`。两个环境变量分别取自 PR 的 base SHA 和 head SHA。[资产检查脚本](../.radish-assets/check.sh)按提交检查，同一路径的内容若与任一父提交相同，沿用父提交的检查结果。合并时新产生的内容仍须检查。治理校验固定这一步的位置、事件条件和调用，完整仓库检查在 PR 与手动触发时均执行。
 
 workflow 在独立 runner 并行运行 `Repo Hygiene`、`Core Quality` 和 `Mobile Quality`。`Core Quality` 使用 `rust-toolchain.toml` 对应的 Rust 执行 `check-core`，`Mobile Quality` 使用同版 Rust 与 [setup-flutter-ci.py](setup-flutter-ci.py) 固定的 Flutter revision 执行 `check-mobile`。设置脚本只接受 GitHub Actions 环境，在 RUNNER_TEMP 准备 SDK。`Candidate Quality` 必须 `always()` 等待三项，只接受三项全部 `success`。检查器验证组件与聚合、权限、凭据、Action pin 和触发契约。负向回归实际执行聚合脚本，覆盖任一组件失败、取消、跳过或缺失。
 
@@ -131,6 +131,12 @@ Unix 宿主的 `check-core.sh` 还执行 `store::pager_tests`：独占子进程�
 
 受限撤销定向复现 `CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core csv_undo --jobs 4`，仍由 `check-core.sh` 自动发现。独占新建 v3 库保留 v2 导入布局，验证不可变确认集合、原修订 / 候选重检、正常删除与意图 / 进度同事务、取消 / 恢复、SQL 拒绝、重复撤销及来源防复活。真实 SQLCipher 双连接与 A01 独立投影覆盖 E07 的备注竞争；父测试在已完成一批后，于下一批五点分别强杀子进程，普通入口恢复并沿原删除身份重试。目录 / 密钥 / 20 秒单 worker 等待和清理方式沿用上项；无新依赖、设备或服务。旧 v1 / v2 不自动升级，完整 E07 的新建引用分支仍缺证据，详见[受限撤销候选](../docs/validation/portability-cases.md#53-e-csv-受限撤销候选)。
 
+普通账簿 `2 → 3` 的宿主验收使用 `cargo test --locked --offline -p radishledger-core csv_undo_upgrade --jobs 4`。覆盖匹配备份、同序号暂停变化导致的陈旧备份拒绝、原 CSV 保全、提交前后强杀及旧任务续跑。测试使用专属临时 SQLCipher 库与匿名管道的合成解锁材料，也随 `check-core.sh` 运行。[宿主升级验收](../docs/validation/portability-cases.md#530-普通账簿-2--3-受控升级宿主验收)
+
+普通撤销预览沿用 `csv_undo` 定向复现。新版覆盖只读分页、账务序号或导入行进度变化拒绝旧游标，以及普通薄桥接中的旧布局、原身份和导入目标校验。Android 系统选择器、归档回读和强停后任务重开单独在内部 release 验收。[移动流程](../docs/development/mobile-core-prototype.md#819-android-普通账簿受控升级与撤销预览)
+
+撤销批次继续使用 `csv_undo` 定向复现，覆盖陈旧逐行确认、真实归档预算拒绝后回滚登记、状态变化和后续批次，以及预算不足时直接取回原回执。另用 `cargo test --locked --offline -p radishledger-core v3_ --jobs 4` 复核原导入与撤销历史的归档和独立暂存。[Android 批次及宿主独立恢复](../docs/validation/portability-cases.md#532-android-普通账簿撤销批次与独立恢复)
+
 ### M0-E 一致逻辑快照
 
 `CARGO_NET_OFFLINE=true cargo test --locked -p radishledger-core snapshot_store --jobs 4` 验证 E-SNAPSHOT 只读宿主候选，仍由 `check-core.sh` 自动发现。只使用 tempfile 独占合成 SQLCipher 库和内存编码，不启动服务 / 设备、下载依赖或访问系统项。A04 在七个读取边界并发恢复，A11 保全修订 / 候选 / 删除 / 原意图，A06 和全部原账务案例对照独立 JSON；v2 / v3 核对未完成导入与撤销身份，另测预算、取消、关系损坏、未知 schema / 表 / 列与明示排除内容。候选不是认证归档或恢复入口，完整范围及剩余证据见 [E-SNAPSHOT](../docs/validation/portability-cases.md#54-e-snapshot-最小一致逻辑快照候选)。
@@ -175,7 +181,9 @@ Unix 父测试实际调度 11 个准备点和 7 个放弃 / 清理点的子进�
 
 `cargo test --locked --offline -p radishledger-core selected_csv_upgrade` 覆盖已选库的来源校验、取消、事务强停、重开及再次归档。实际旧版兼容须另将 `M0_PREVIOUS_SELECTED_WORKER` 指向升级前构建并独立保存的宿主 worker，再运行 `cargo test --locked --offline -p radishledger-core --test bootstrap_process selected_csv_upgrade_previous_worker_refuses_new_layout -- --ignored`。用例会让旧程序先写入旧布局，再尝试读写新布局。目标为合成临时目录。[已选库升级验收](../docs/validation/portability-cases.md#520-已选恢复账簿受控升级)
 
-`cargo test --locked --offline -p radishledger-core selected_csv_regist` 运行一项核心测试和一项跨进程测试，覆盖已选账簿任务登记、重试、预算回滚，以及首批发布前的归档回读与独立恢复。测试使用临时 SQLCipher 库和宿主 worker。[登记与独立恢复验收](../docs/validation/portability-cases.md#521-已选账簿登记与首次发布前恢复)
+`cargo test --locked --offline -p radishledger-core selected_csv` 覆盖已选库升级、登记和预算回滚、首批提交前后强杀、原回执重放、暂停续跑及发布前后的独立归档恢复。测试使用临时 SQLCipher 库和宿主 worker，旧 worker 对照按上文条件单独运行。[宿主首批验收](../docs/validation/portability-cases.md#522-已选账簿首批发布与回执恢复) · [宿主续跑验收](../docs/validation/portability-cases.md#523-已选账簿暂停续跑与多批回执恢复)
+
+`cargo test --locked --offline -p radishledger-core restored_csv` 复验 `0.3` 的 1006 暂存、1007 候选、提交边界中断及移除输入档后的同候选重开。Flutter 的 `test/restore_archive_test.dart` 经薄桥接与平台替身核对只读候选、首批认证取消、暂停后重开、继续取消、显式续跑及各批原回执。Android 正常 release 的系统认证、实际强停、新进程重读回执和 Downloads 回读独立取证。[已选账簿首批验收](../docs/validation/portability-cases.md#527-android-已选账簿-csv-首批发布与回执恢复)
 
 ### M0-E 新建归档文件
 
@@ -193,9 +201,19 @@ Android 的 `lib/main.dart` 使用 `--dart-define=RADISH_INTERNAL_LEDGER=true` �
 
 上述跨进程用例也会在普通收支删除提交前后强杀，重开后核对原流水或删除修订、余额、保存回执及原操作重放。`cargo test --locked -p radishledger-core --lib ordinary_delete_` 单独覆盖删除对月度分类汇总的影响、历史保全、过期与冲突拒绝，以及交易显式恢复后的旧删除重放。[普通收支删除契约](../docs/development/mobile-core-prototype.md#83-普通收支删除)
 
+[普通收支恢复](../docs/development/mobile-core-prototype.md#823-普通账簿已删除收支的显式恢复)沿用上述跨进程用例，增加恢复提交前后的强杀和重放。执行 `cargo test --locked --offline -p radishledger-core --lib --jobs 4 -- restore_entry local_ledger::tests` 核对删除来源、版本竞争、归档引用、分页和历史保全。Flutter 在 `apps/m0_probe` 执行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name 'delete confirmation binds'` 核对取消、余额过期、错口令及重开。
+
+普通账簿整笔转账用 `cargo test --locked --offline -p radishledger-core local_transfer --jobs 4` 复验 A04、提交前后强杀与原操作重放。另用 `--lib deleted_transfers_page` 核对删除修订分页，`--lib local_refund` 核对 A02 跨月修订、删除与恢复、原消费保全及 CSV 撤销隔离。上述 `local_book_reopens_receipts_transactions_and_balances_across_processes` 另在三个退款动作提交前后强杀并重放。Flutter 在 `apps/m0_probe` 执行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name 普通转账`，验证转账余额过期、取消和整笔恢复，以及退款分类、修改到账日和金额、删除与恢复。实际 Android release 另验。[转账](../docs/development/mobile-core-prototype.md#821-普通账簿整笔转账) · [退款](../docs/development/mobile-core-prototype.md#822-普通账簿跨月退款)
+
+在仓库根运行 `cargo test --locked --offline -p radishledger-core --jobs 4 local_adjustment`，覆盖 [A05 固定差额对账](../docs/development/mobile-core-prototype.md#824-普通账簿固定差额对账)、过期观察、账户冲突、带符号差额、提交前后中断、重放和归档回读。在 `apps/m0_probe` 运行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name 固定差额`，用真实薄桥接验证确认前补录导致的预览失效、取消、零差额、错口令与重新预览。Android 设备验证另按[验收动作](../docs/design/mobile-experience.md#132-固定差额对账)执行。
+
+[期初余额修改](../docs/development/mobile-core-prototype.md#825-普通账簿期初余额修改)用 `cargo test --locked --offline -p radishledger-core --jobs 4 local_opening` 验证 A10、同一事件历史、金额范围、过期与重复提交、歧义和冲突。上面的 `local_adjustment` 还覆盖已有对账后改期初的提交前后强杀、重放和归档回读。在 `apps/m0_probe` 运行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name 期初`，核对无变化、取消、过期、错口令、重开及固定差额。[模拟器验收动作](../docs/design/mobile-experience.md#133-修改期初余额)
+
+[账户和分类管理](../docs/development/mobile-core-prototype.md#826-普通账簿账户和分类管理)用 `cargo test --locked --offline -p radishledger-core --jobs 4 local_reference` 覆盖 A06、普通布局 1–3、同名对象、旧回执、旧确认及归档、改名和重新启用的进程中断。该命令包含已有的对账与期初跨进程用例，使用合成 SQLCipher 库、临时目录和独立加密归档。在 `apps/m0_probe` 执行 `flutter test --no-pub test/internal_ledger_test.dart --plain-name A06`，验证取消、错口令、重新打开、历史解释与旧表单竞争。设备另按[验收动作](../docs/design/mobile-experience.md#134-账户和分类管理)执行。
+
 完整流水可用 `cargo test --locked -p radishledger-core --lib entry_pages_cover_ties_boundaries_and_reject_stale_reads` 复验同日排序、分页边界和并发变更。上述 Flutter 宿主入口覆盖从已打开的账簿浏览历史、取消翻页、错口令及重新解锁。[完整流水契约](../docs/development/mobile-core-prototype.md#84-普通收支的完整流水)
 
-月汇总可用 `cargo test --locked -p radishledger-core --lib local_month_summaries_match_the_shared_checkpoints` 对照 A01、A02、A06、A08，覆盖期初、转账、跨月退款、归档改名和跨月编辑。Flutter 的 `test/internal_ledger_test.dart` 经真实薄桥接验证选月、空月、拒绝与重新解锁，以及删除后的分类净额。[月汇总契约](../docs/development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计)
+月汇总可用 `cargo test --locked -p radishledger-core --lib local_month_summaries_match_the_shared_checkpoints` 对照 A01、A02、A06、A08，覆盖期初、转账、跨月退款、归档改名和跨月编辑。Flutter 的 `test/internal_ledger_test.dart` 经真实薄桥接验证选月、空月、拒绝与重新解锁，以及删除后的分类净额。`monthly report keeps refund signs` 是独立的 Flutter 数据解析用例，核对退款符号、零金额分类和有活动时的零净支出。上述用例不覆盖明细查询和分页。[月汇总契约](../docs/development/mobile-core-prototype.md#85-业务月份的收支汇总与分类小计)
 
 授权并核对隔离 Android 目标后，在 `apps/m0_probe` 执行 `flutter test --no-pub -d <已确认的模拟器> integration_test/internal_ledger_test.dart`。先按 debug 模式生成 Flutter 插件登记，避免复用 release 模式的生成文件。执行会安装 Android 测试包，测试期间口令和恢复材料只在测试进程内使用。该入口核对同进程页面重建及 A11 保全。正常 release 的实际键盘、后台和 App 新 PID 证据单独记录，按实际包及覆盖动作取证。[设备验收范围](../docs/development/mobile-core-prototype.md#8-android-内部账簿的创建与重开)
 

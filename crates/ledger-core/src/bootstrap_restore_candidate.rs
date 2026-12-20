@@ -137,6 +137,7 @@ impl Registration {
     fn review_report(&self, mut report: Value) -> Reply {
         report["candidate"] = json!(self.target.task_id());
         report["activeQueueCount"] = json!(0); // 实际核对新库队列为空后才返回。
+        report["canSelect"] = json!(self.target.require_selectable().is_ok());
         Reply::public(report)
     }
 }

@@ -114,6 +114,13 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
     BootstrapFailure(code: 'local_save_uncertain') => '保存结果未定，请重新打开账簿核对上次保存。',
     BootstrapFailure(code: 'stale_month_summary') => '查询期间账务已变化。请重新解锁核对月汇总。',
     BootstrapFailure(code: 'stale_entry_page') => '翻页期间流水已变化。请重新解锁，从第一页核对。',
+    BootstrapFailure(code: 'stale_observation') => '账户余额可能已变化。请重新解锁并核对流水。',
+    BootstrapFailure(code: 'adjustment_conflict') =>
+      '账户存在未解决的流水冲突。请先核对，暂时无法对账或修改期初。',
+    BootstrapFailure(code: 'invalid_opening' || 'opening_unavailable') =>
+      '无法核对原期初。请重新打开账簿查看。',
+    BootstrapFailure(code: 'stale_reference' || 'archived_reference') =>
+      '账户或分类已变化。请重新解锁并核对名称和归档状态。',
     BootstrapFailure(code: 'stale_revision') => '这笔流水已变化。请重新解锁并核对最新记录。',
     BootstrapFailure(code: 'stale_candidates') => '这笔流水存在冲突。请重新解锁核对，本次操作未提交。',
     BootstrapFailure(
@@ -250,6 +257,13 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
               uncertain ||
               error is BootstrapFailure &&
                   (error.code == 'stale_revision' ||
+                      error.code == 'stale_observation' ||
+                      error.code == 'stale_reference' ||
+                      error.code == 'archived_reference' ||
+                      error.code == 'adjustment_conflict' ||
+                      error.code == 'invalid_adjustment' ||
+                      error.code == 'invalid_opening' ||
+                      error.code == 'opening_unavailable' ||
                       error.code == 'stale_candidates' ||
                       error.code == 'stale_entry_page' ||
                       error.code == 'stale_month_summary' ||
@@ -337,6 +351,29 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
     });
   }
 
+  Future<EntryPage?> _readEntries(
+    LocalBook book,
+    InternalLedger ledger,
+    LedgerIdentity identity,
+    int index, {
+    EntryList list = EntryList.active,
+  }) async {
+    EntryPage? page;
+    await _submit(
+      (input) => ledger.readEntries(
+        identity,
+        _method,
+        input,
+        index: index,
+        sequence: book.firstPage.sequence,
+        list: list,
+      ),
+      canWrite: false,
+      receiveQuery: (report) => page = book.readPage(report, index, list: list),
+    );
+    return page;
+  }
+
   @override
   Widget build(BuildContext context) {
     final ledger = _ledger;
@@ -377,21 +414,44 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                   busy: _busy,
                   message: _message,
                   clearMessage: () => setState(() => _message = null),
-                  readPage: (index) async {
-                    EntryPage? page;
+                  readPage: (index) =>
+                      _readEntries(book, ledger, location!.identity!, index),
+                  readDeleted: (index, list) => _readEntries(
+                    book,
+                    ledger,
+                    location!.identity!,
+                    index,
+                    list: list,
+                  ),
+                  previewAdjustment: (input) async {
+                    AdjustmentPreview? preview;
                     await _submit(
-                      (input) => ledger.readEntries(
+                      (credential) => ledger.previewAdjustment(
                         location!.identity!,
                         _method,
+                        credential,
                         input,
-                        index: index,
-                        sequence: book.firstPage.sequence,
                       ),
                       canWrite: false,
                       receiveQuery: (report) =>
-                          page = book.readPage(report, index),
+                          preview = book.checkAdjustment(report, input),
                     );
-                    return page;
+                    return preview;
+                  },
+                  previewOpening: (input) async {
+                    OpeningPreview? preview;
+                    await _submit(
+                      (credential) => ledger.previewOpening(
+                        location!.identity!,
+                        _method,
+                        credential,
+                        input,
+                      ),
+                      canWrite: false,
+                      receiveQuery: (report) =>
+                          preview = book.checkOpening(report, input),
+                    );
+                    return preview;
                   },
                   readMonth: (month) async {
                     MonthlySummary? summary;
@@ -452,9 +512,32 @@ class _LedgerPageState extends State<_LedgerPage> with WidgetsBindingObserver {
                       command,
                     ),
                     canWrite: true,
-                    savedMessage: command['kind'] == 'deleteEntry'
-                        ? '已删除这笔收支'
-                        : '已保存到本机',
+                    savedMessage: switch (command) {
+                      {
+                        'kind': 'changeReference',
+                        'change': {'action': 'rename'},
+                      } =>
+                        '已改名，历史流水显示新名称。',
+                      {
+                        'kind': 'changeReference',
+                        'change': {'action': 'archive'},
+                      } =>
+                        '已归档，历史流水和余额已保留。',
+                      {
+                        'kind': 'changeReference',
+                        'change': {'action': 'reactivate'},
+                      } =>
+                        '已重新启用，可用于新流水。',
+                      {'kind': 'reviseOpening'} => '已修改期初并重算余额，日常收支不变。',
+                      {'kind': 'adjustment'} => '已保存固定差额，日常收支不变。',
+                      {'kind': 'deleteEntry'} => '已删除这笔流水',
+                      {'kind': 'restoreEntry'} => '已恢复这笔流水',
+                      {'kind': 'transfer', 'change': {'action': 'delete'}} =>
+                        '已删除整笔转账',
+                      {'kind': 'transfer', 'change': {'action': 'restore'}} =>
+                        '已恢复整笔转账',
+                      _ => '已保存到本机',
+                    },
                   ),
                 )
               else if (ledger != null && location?.selection != null)
