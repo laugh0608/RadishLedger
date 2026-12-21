@@ -27,6 +27,7 @@
 | 分支、PR、合并、回流、CI 与 Rulesets | [仓库治理](docs/governance/repository-governance.md)、[治理决策](docs/adr/0002-repository-governance.md) |
 | UI、交互、家族视觉与私有参考 | [UI 规范](docs/design/mobile-experience.md)、[UI 决策](docs/adr/0003-ui-family-and-private-references.md) |
 | 文档职责、索引与检查入口 | [文档导航](docs/README.md)、[治理导航](docs/governance/README.md)、[检查说明](scripts/README.md) |
+| 文档编写标准、元数据与 A/B/C 同步 | [docs/STANDARDS.md](docs/STANDARDS.md) |
 | 许可、第三方材料与安全报告 | [许可策略](docs/licensing-strategy.md)、[安全报告](SECURITY.md) |
 
 ## 协作与推进规则

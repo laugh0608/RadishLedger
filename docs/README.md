@@ -35,6 +35,7 @@
 | 手机布局、家族视觉和私有参考如何约束 | [移动端 UI 规范](design/mobile-experience.md)、[UI 采用决策](adr/0003-ui-family-and-private-references.md) |
 | 日常开发、分支、版本和验证怎么做 | [开发规范](development/README.md) |
 | 协作、Git、PR、Rulesets 与自动化如何约束 | [治理导航](governance/README.md) |
+| 文档编写标准、元数据与 A/B/C 同步 | [STANDARDS.md](STANDARDS.md) |
 | 漏洞、凭据或数据安全问题如何报告 | [安全报告](../SECURITY.md) |
 | 源码可见与个人自部署的许可边界 | [许可策略](licensing-strategy.md) |
 | 已接受的决定和后续决策入口 | [ADR 索引](adr/README.md) |

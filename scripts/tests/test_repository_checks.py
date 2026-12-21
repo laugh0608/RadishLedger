@@ -24,7 +24,12 @@ class ArchitectureMapTest(unittest.TestCase):
                 "stage": "M0", "note": "Synthetic", "upstream": []}
         data = {"reviewed": "2026-11-29", "states": {"Draft": {"color": "#555", "meaning": "Design"}},
                 "nodes": [node]}
-        texts = {"AGENTS.md": "", "CLAUDE.md": CHECKS.CLAUDE_POINTER, "docs/architecture.md": "# Design\n"}
+        texts = {
+            "AGENTS.md": "",
+            "CLAUDE.md": CHECKS.CLAUDE_POINTER,
+            "docs/STANDARDS.md": "---\nmaintenance: normative\n---\n\n# Standards\n",
+            "docs/architecture.md": "# Design\n",
+        }
         for source, expected in (("../architecture.md#design", None),
                                  ("../missing.md", "missing or ignored local link"),
                                  ("../architecture.md#missing", "missing Markdown anchor")):
@@ -255,6 +260,42 @@ class RepositoryChecksTest(unittest.TestCase):
         files, _, texts, _ = self.inspect()
         failures = CHECKS.check_docs(self.root, files, texts)
         self.assertTrue(any(f"AGENTS.md exceeds {CHECKS.MAX_AGENTS_BYTES} byte limit" in error for error in failures), failures)
+
+    def test_docs_standards_and_frontmatter_rules(self):
+        self.write("docs/legacy-no-frontmatter.md", "# Legacy\n\n---\n\nBody.\n")
+        self.write("docs/unclosed-frontmatter.md", "---\nmaintenance: invalid\n")
+        self.write(
+            "docs/valid-frontmatter.md",
+            "---\nmaintenance: living\nstatus: partial\nstatusNote: waiting on review\nauthority: reference\n---\n\n# Valid\n",
+        )
+        self.write("non-docs-frontmatter.md", "---\nmaintenance: invalid\n---\n\n# Ignored outside docs\n")
+        files, errors, texts, _ = self.inspect()
+        self.assertFalse(errors)
+        self.assertFalse(CHECKS.check_docs(self.root, files, texts))
+
+        invalid_cases = (
+            ("---\nmaintenance: draft\n---\n\n# Bad\n", "invalid frontmatter maintenance"),
+            ("---\nstatus: pending\n---\n\n# Bad\n", "invalid frontmatter status"),
+            ("---\nstatus: partial\n---\n\n# Bad\n", "requires a non-empty statusNote"),
+            ("---\nstatus: blocked\nstatusNote: \"\"\n---\n\n# Bad\n", "requires a non-empty statusNote"),
+            ("---\nstatusNote: orphan note\n---\n\n# Bad\n", "statusNote requires status"),
+            ("---\nstatus: open\nstatusNote: \"\"\n---\n\n# Bad\n", "statusNote must not be empty"),
+            ("---\nauthority: official\n---\n\n# Bad\n", "invalid frontmatter authority"),
+        )
+        for content, expected in invalid_cases:
+            with self.subTest(expected=expected, content=content):
+                self.write("docs/bad-frontmatter.md", content)
+                files, _, texts, _ = self.inspect()
+                failures = CHECKS.check_docs(self.root, files, texts)
+                self.assertTrue(any(expected in error for error in failures), failures)
+
+        (self.root / "docs/bad-frontmatter.md").unlink()
+        (self.root / "docs/STANDARDS.md").unlink()
+        files, _, texts, documents = self.inspect()
+        doc_failures = CHECKS.check_docs(self.root, files, texts)
+        gov_failures = CHECKS.check_governance(self.root, files, documents)
+        self.assertTrue(any("docs/STANDARDS.md: missing required documentation standard" in error for error in doc_failures), doc_failures)
+        self.assertTrue(any("missing required asset: docs/STANDARDS.md" in error for error in gov_failures), gov_failures)
 
     def test_remote_policy_drift_fails(self):
         files, _, _, documents = self.inspect()

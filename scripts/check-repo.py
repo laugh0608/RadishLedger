@@ -18,7 +18,8 @@ from urllib.parse import unquote, urlsplit
 REQUIRED_FILES = (
     "README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "LICENSE",
     "SECURITY.md", "CODE_OF_CONDUCT.md", ".editorconfig", ".gitattributes",
-    ".gitignore", "version.json", "docs/README.md", "docs/status/current.md",
+    ".gitignore", "version.json", "docs/README.md", "docs/STANDARDS.md",
+    "docs/status/current.md",
     "docs/development/README.md", "docs/governance/README.md",
     "docs/governance/agent-collaboration.md",
     "docs/governance/repository-governance.md",
@@ -65,6 +66,10 @@ CLAUDE_POINTER = "# Claude Code Entry\n\nSee @AGENTS.md\n"
 MAX_AGENTS_LINES = 300
 MAX_AGENTS_BYTES = 20480
 MAX_CURRENT_LINES = 130
+DOCS_STANDARDS_FILE = "docs/STANDARDS.md"
+VALID_FRONTMATTER_MAINTENANCE = {"frozen", "living", "normative"}
+VALID_FRONTMATTER_STATUS = {"open", "partial", "done", "blocked", "closed"}
+FRONTMATTER_STATUS_REQUIRING_NOTE = {"partial", "blocked"}
 OPENSSL_SOURCE_PREFIX = "third-party/openssl-src/"
 OPENSSL_SOURCE_MANIFEST = "third-party/openssl-src-upstream.json"
 OPENSSL_SOURCE_MANIFEST_SHA256 = "cf19919264f45b1ffab02f34087f21db1967e7b107c2a1becd7b919841fbe60a"
@@ -379,11 +384,73 @@ def architecture_map_links(html):
     return links
 
 
+def parse_frontmatter(text):
+    normalized = text.replace("\r\n", "\n")
+    if not normalized.startswith("---\n"):
+        return None
+    lines = normalized.split("\n")
+    end_index = None
+    for index in range(1, len(lines)):
+        if lines[index] == "---":
+            end_index = index
+            break
+    if end_index is None:
+        return None
+    fields = {}
+    for raw_line in lines[1:end_index]:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if ":" not in raw_line or raw_line[0].isspace():
+            continue
+        key, value = raw_line.split(":", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1].strip()
+        fields[key] = value
+    return fields
+
+
+def check_frontmatter(name, text):
+    fields = parse_frontmatter(text)
+    if fields is None:
+        return []
+    errors = []
+    if "maintenance" in fields and fields["maintenance"] not in VALID_FRONTMATTER_MAINTENANCE:
+        errors.append(
+            f"{name}: invalid frontmatter maintenance {fields['maintenance']!r}; "
+            f"expected one of {', '.join(sorted(VALID_FRONTMATTER_MAINTENANCE))}"
+        )
+    if "status" in fields and fields["status"] not in VALID_FRONTMATTER_STATUS:
+        errors.append(
+            f"{name}: invalid frontmatter status {fields['status']!r}; "
+            f"expected one of {', '.join(sorted(VALID_FRONTMATTER_STATUS))}"
+        )
+    if fields.get("status") in FRONTMATTER_STATUS_REQUIRING_NOTE and not fields.get("statusNote"):
+        errors.append(
+            f"{name}: frontmatter status {fields['status']!r} requires a non-empty statusNote"
+        )
+    if "statusNote" in fields:
+        if "status" not in fields:
+            errors.append(f"{name}: frontmatter statusNote requires status")
+        if not fields["statusNote"]:
+            errors.append(f"{name}: frontmatter statusNote must not be empty")
+    if "authority" in fields and fields["authority"] != "reference":
+        errors.append(
+            f"{name}: invalid frontmatter authority {fields['authority']!r}; "
+            "expected 'reference'"
+        )
+    return errors
+
+
 def check_docs(root, files, texts):
     errors, bodies, anchors = [], {}, {}
     for name, text in texts.items():
         if not name.endswith(".md"):
             continue
+        if name.startswith("docs/"):
+            errors.extend(check_frontmatter(name, text))
         body, unclosed = markdown_content(text)
         bodies[name] = body
         anchors[name] = markdown_anchors(body)
@@ -441,6 +508,8 @@ def check_docs(root, files, texts):
     for name in ("AGENTS.md", "CLAUDE.md"):
         if name not in texts:
             errors.append(f"{name}: missing readable root collaboration entry")
+    if DOCS_STANDARDS_FILE not in texts:
+        errors.append(f"{DOCS_STANDARDS_FILE}: missing required documentation standard")
     if "CLAUDE.md" in texts and texts.get("CLAUDE.md") != CLAUDE_POINTER:
         errors.append("CLAUDE.md must match the @AGENTS.md pointer template")
     if "AGENTS.md" in texts and len(texts["AGENTS.md"].splitlines()) > MAX_AGENTS_LINES:
