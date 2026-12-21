@@ -26,6 +26,13 @@ argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "z
 hkdf = "=0.13.0"
 sha2 = "=0.11.1"
 
+[profile.dev]
+# Keep file:line backtraces while cutting macOS unpacked .rcgu.o DWARF bloat.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.test.package.argon2]
 # 保留真实 KDF 参数，优化 Argon2 热循环。
 opt-level = 3
