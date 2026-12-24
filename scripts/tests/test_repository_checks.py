@@ -360,7 +360,8 @@ class RepositoryChecksTest(unittest.TestCase):
             ("wrong head", lambda steps: steps[1]["env"].update(RADISH_ASSET_HEAD="${{ github.sha }}"), "PR base/head range"),
             ("unused range", lambda steps: steps[1].update(run="exit 0"), "PR base/head range"),
             ("masked failure", lambda steps: steps[1].update({"continue-on-error": True}), "cannot mask failures"),
-            ("conditional full check", lambda steps: steps[2].update({"if": steps[1]["if"]}), "skip checks"),
+            ("wrong size step", lambda steps: steps[2].update(run="exit 0"), "PR base/head range"),
+            ("conditional full check", lambda steps: steps[3].update({"if": steps[1]["if"]}), "skip checks"),
         )
         for name, mutate, reason in cases:
             with self.subTest(name=name):

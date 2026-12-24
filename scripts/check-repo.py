@@ -31,6 +31,7 @@ REQUIRED_FILES = (
     "scripts/check-repo.py", "scripts/check-repo.sh", "scripts/check-docs.sh",
     "scripts/check-text-files.sh", "scripts/tests/test_repository_checks.py",
     ".github/workflow-sources/pr-check.json", ".radish-assets/check.sh", ".radish-assets/policy.tsv",
+    ".radish-size/check.sh", ".radish-size/policy.tsv",
 )
 TEXT_SUFFIXES = {
     ".md", ".txt", ".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini",
@@ -60,6 +61,16 @@ PR_ASSET_STEP = {
         "RADISH_ASSET_HEAD": "${{ github.event.pull_request.head.sha }}",
     },
     "run": 'bash .radish-assets/check.sh --range "$RADISH_ASSET_BASE" "$RADISH_ASSET_HEAD"',
+}
+PR_SIZE_STEP = {
+    "name": "Check repository size policy",
+    "if": "github.event_name == 'pull_request'",
+    "shell": "bash",
+    "env": {
+        "RADISH_SIZE_BASE": "${{ github.event.pull_request.base.sha }}",
+        "RADISH_SIZE_HEAD": "${{ github.event.pull_request.head.sha }}",
+    },
+    "run": 'bash .radish-size/check.sh --range "$RADISH_SIZE_BASE" "$RADISH_SIZE_HEAD"',
 }
 MAX_FILE_BYTES = 5 * 1024 * 1024
 CLAUDE_POINTER = "# Claude Code Entry\n\nSee @AGENTS.md\n"
@@ -730,7 +741,7 @@ def check_governance(root, files, documents):
         require(
             isinstance(steps, list) and all(
                 isinstance(step, dict) and "continue-on-error" not in step
-                and ("if" not in step or (job_id == "repo-hygiene" and step == PR_ASSET_STEP))
+                and ("if" not in step or (job_id == "repo-hygiene" and step in (PR_ASSET_STEP, PR_SIZE_STEP)))
                 for step in steps
             ),
             f"workflow {job_id}: steps cannot mask failures or skip checks",
@@ -738,9 +749,10 @@ def check_governance(root, files, documents):
     hygiene = jobs.get("repo-hygiene", {})
     require(hygiene.get("name") == "Repo Hygiene" and "if" not in hygiene and "needs" not in hygiene, "workflow: Repo Hygiene must run independently")
     steps = hygiene.get("steps", [])
-    if isinstance(steps, list) and len(steps) == 3 and all(isinstance(s, dict) for s in steps):
-        checkout, asset_check, check = steps
+    if isinstance(steps, list) and len(steps) == 4 and all(isinstance(s, dict) for s in steps):
+        checkout, asset_check, size_check, check = steps
         require(asset_check == PR_ASSET_STEP, "workflow: binary asset check must run on the PR base/head range")
+        require(size_check == PR_SIZE_STEP, "workflow: repository size check must run on the PR base/head range")
         require(
             bool(re.fullmatch(r"actions/checkout@[0-9a-f]{40}", str(checkout.get("uses", "")))),
             "workflow: checkout must use full commit SHA",

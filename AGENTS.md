@@ -36,6 +36,7 @@
 - **生命周期冻结降级**：若 `docs/status/current.md` 标注 `PAUSED` / `FROZEN` / `MAINTENANCE`，本仓默认锁定只读；除明确点名的小修外，不新建组件、重构或升级依赖。
 - **两级方案确认**：需求明确且不触及架构、契约、安全、依赖或许可边界时，直接实施并做风险匹配验证。
 - **高风险先查证再确认**：遇只读诉求、实质歧义或触及高风险边界时，先完成独立只读查证，再一次性列出方案与待确认项。
+- **带建议提问**：遇到无法确定、需要项目所有者决策的事项时，提出问题的同时须附带推荐方案或建议及简短理由。
 - **原子工作流包**：未要求提交时只交付本地差异与验证结果；用户可一次授权“精确提交 → 推 `dev` → PR → 合入 `master` → 快进回流 `dev`”整条流。
 - **防 AI 噪音**：同一任务已覆盖动作不重复确认；默认不把 push、PR 或部署作为下一步建议反复追问。
 
@@ -85,6 +86,7 @@
 - **分支与主线**：常态串行直推 `dev`，不自动建临时分支或 worktree；隔离或并行时统一使用 `agent/<topic>`。`master` 仅经 PR 晋级（`merge`/`rebase`，禁 `squash`）并回流 `dev`；细则见[仓库治理](docs/governance/repository-governance.md)。
 - **工程基线与提交卫生**：使用当前用户身份与 Conventional Commits；提交卫生与 AI 署名由 `.githooks/commit-msg` 强制拦截，格式、UTF-8/LF 与体量（建议 ≤ 1000 行、原则 ≤ 1500 行）由检查脚本兜底。
 - **架构图与日志**：模块归属、上下游、阶段或验收证据变化时同批更新[架构与进度图](docs/architecture/architecture-map.html)，活跃开发周收工按[同步约定](docs/governance/agent-collaboration.md#架构与进度图同步)复核；重要推进按 `Asia/Shanghai` 追加月度 devlog。
+- **单文件体量门禁**：单文件源码与文档体量由 `.radish-size/check.sh`（`.radish-size/policy.tsv`）在 Git 钩子与 CI 强制约束（行数、UTF-8 字节数、最长单行与非空行平均字节数四维硬上限；存量超标文件只许缩小或持平，禁止压成长行规避）。
 
 ```bash
 ./scripts/check-repo.sh      # 完整仓库治理检查与检查器负向回归
